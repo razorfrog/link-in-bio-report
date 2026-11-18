@@ -81,9 +81,9 @@ The plugin sets no cookies and uses no outside services. For each visit or tap i
 
 == Screenshots ==
 
-1. The report email, with a section for each links page.
+1. The weekly report email: visitors, taps and each link’s clicks.
 2. Settings → Link in Bio Report.
-3. The starter links page.
+3. A links page made from the starter layout.
 
 == Changelog ==
 

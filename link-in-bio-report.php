@@ -46,9 +46,10 @@ class Link_In_Bio_Report {
 
 	/**
 	 * Settings format version. 2 added links_page_id, auto_track and hide_cookie_banner;
-	 * 3 added links_page_ids; 4 added the schedule, from_name and show_footer.
+	 * 3 added links_page_ids; 4 added the schedule, from_name and show_footer; 5 replaced
+	 * show_footer with footer_text.
 	 */
-	const SETTINGS_VERSION = '4';
+	const SETTINGS_VERSION = '5';
 
 	/** Auto-found links that left the page drop out of the report after this many days (unless clicked). */
 	const AUTO_FORGET_DAYS = 30;
@@ -172,10 +173,12 @@ class Link_In_Bio_Report {
 			if ( empty( $s['links_page_ids'] ) && ! empty( $s['links_page_id'] ) ) {
 				$s['links_page_ids'] = array( (int) $s['links_page_id'] );
 			}
-			// Before 2.2 every report went out Mondays at 8am with the "Sent automatically by Razorfrog" line.
-			if ( ! array_key_exists( 'show_footer', $stored ) ) {
-				$s['show_footer'] = 1;
+			// Before 2.2 every report ended with "Sent automatically by Razorfrog."; sites that had
+			// that line (or the show_footer switch on) keep it as their footer text.
+			if ( ! array_key_exists( 'footer_text', $stored ) && ( ! array_key_exists( 'show_footer', $stored ) || ! empty( $stored['show_footer'] ) ) ) {
+				$s['footer_text'] = 'Sent automatically by Razorfrog.';
 			}
+			unset( $s['show_footer'] );
 			update_option( self::OPTION, $s );
 			update_option( 'link_in_bio_report_settings_version', self::SETTINGS_VERSION );
 			// Before 2.2 the report was a recurring weekly event; 2.2 schedules each report on its own.
@@ -1009,7 +1012,7 @@ class Link_In_Bio_Report {
 			'pages'    => count( array_filter( wp_list_pluck( $out, 'is_page' ) ) ),
 		);
 
-		$html     = $this->render_email( $site, $window, $out, $totals, ! empty( $settings['show_footer'] ) );
+		$html     = $this->render_email( $site, $window, $out, $totals, $settings['footer_text'] );
 		$headers  = array( 'Content-Type: text/html; charset=UTF-8' );
 		$reply_to = sanitize_email( $settings['reply_to'] );
 		if ( $reply_to ) {
@@ -1034,10 +1037,10 @@ class Link_In_Bio_Report {
 	 * @param array  $window      From report_window().
 	 * @param array  $sections    One per links page (plus "Other links").
 	 * @param array  $totals      visitors, clicks, pages.
-	 * @param bool   $show_footer Whether to add the "Sent automatically by Razorfrog" line.
+	 * @param string $footer_text A line to end the email with (blank for none).
 	 * @return string
 	 */
-	private function render_email( $site, $window, $sections, $totals, $show_footer ) {
+	private function render_email( $site, $window, $sections, $totals, $footer_text ) {
 		$multi = $totals['pages'] > 1;
 		$td    = 'padding:8px 0;border-bottom:1px solid #f0f2f4;';
 
@@ -1163,9 +1166,8 @@ class Link_In_Bio_Report {
 
 			<p style="margin:22px 0 0;color:#9aa5b1;font-size:11px;">
 				<?php
-				if ( $show_footer ) {
-					esc_html_e( 'Sent automatically by Razorfrog.', 'link-in-bio-report' );
-					echo ' ';
+				if ( '' !== trim( (string) $footer_text ) ) {
+					echo esc_html( trim( $footer_text ) ) . ' ';
 				}
 				esc_html_e( 'Bots are excluded from these counts.', 'link-in-bio-report' );
 				?>
@@ -1307,7 +1309,7 @@ class Link_In_Bio_Report {
 			'frequency'          => 'monthly' === $frequency ? 'monthly' : 'weekly',
 			'weekday'            => isset( $_POST['link_in_bio_report_weekday'] ) ? absint( $_POST['link_in_bio_report_weekday'] ) % 7 : 1,
 			'send_hour'          => isset( $_POST['link_in_bio_report_send_hour'] ) ? min( 23, absint( $_POST['link_in_bio_report_send_hour'] ) ) : 8,
-			'show_footer'        => empty( $_POST['link_in_bio_report_show_footer'] ) ? 0 : 1,
+			'footer_text'        => isset( $_POST['link_in_bio_report_footer_text'] ) ? sanitize_text_field( wp_unslash( $_POST['link_in_bio_report_footer_text'] ) ) : '',
 			'links_page_id'      => $page_id,
 			'links_page_ids'     => $ids,
 			'links_path'         => $page_id ? get_page_uri( $page_id ) : 'links',
@@ -1384,7 +1386,7 @@ class Link_In_Bio_Report {
 				<?php
 				printf(
 					/* translators: %s: example tracking URL. */
-					esc_html__( 'Pick your links pages below (one per Instagram account, say). Every button on them is sent through %s automatically, so taps are counted with no extra setup, and one report with a section per page is emailed to you. Nothing is stored in visitors’ browsers, and taps by logged-in editors aren’t counted.', 'link-in-bio-report' ),
+					esc_html__( 'Choose the pages your Instagram, TikTok or other social bios link to. Every button on them is sent through %s automatically, so taps are counted with no extra setup, and one report with a section per page is emailed to you. Nothing is stored in visitors’ browsers, and taps by logged-in editors aren’t counted.', 'link-in-bio-report' ),
 					'<code>' . esc_html( home_url( '/go/…' ) ) . '</code>'
 				);
 				?>
@@ -1439,8 +1441,9 @@ class Link_In_Bio_Report {
 						<p class="description"><?php esc_html_e( 'Replies to the report go here. Leave blank to use the site’s default.', 'link-in-bio-report' ); ?></p></td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Footer', 'link-in-bio-report' ); ?></th>
-						<td><label><input name="link_in_bio_report_show_footer" type="checkbox" value="1" <?php checked( ! empty( $s['show_footer'] ) ); ?> /> <?php esc_html_e( 'End the email with “Sent automatically by Razorfrog.”', 'link-in-bio-report' ); ?></label></td>
+						<th scope="row"><label for="link_in_bio_report_footer_text"><?php esc_html_e( 'Footer line', 'link-in-bio-report' ); ?></label></th>
+						<td><input name="link_in_bio_report_footer_text" id="link_in_bio_report_footer_text" type="text" class="regular-text" value="<?php echo esc_attr( $s['footer_text'] ); ?>" placeholder="<?php esc_attr_e( 'Sent automatically by your web team.', 'link-in-bio-report' ); ?>" />
+						<p class="description"><?php esc_html_e( 'An optional line at the end of the email, such as who set up the report. Leave blank for none.', 'link-in-bio-report' ); ?></p></td>
 					</tr>
 				</table>
 
@@ -1608,7 +1611,7 @@ class Link_In_Bio_Report {
 			'frequency'          => 'weekly',
 			'weekday'            => 1, // Monday.
 			'send_hour'          => 8,
-			'show_footer'        => 0,
+			'footer_text'        => '',
 			'links_path'         => 'links',
 			'links_page_id'      => 0,
 			'links_page_ids'     => array(),
