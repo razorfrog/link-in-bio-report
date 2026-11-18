@@ -1,0 +1,118 @@
+/* Link in Bio Report: Settings → Link in Bio Report. */
+
+.lbr-header {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: 16px 0 8px;
+}
+
+.lbr-header img {
+	border-radius: 10px;
+}
+
+.lbr-wrap .lbr-header h1 {
+	padding: 0;
+	margin: 0;
+	line-height: 1.2;
+}
+
+.lbr-header p {
+	margin: 2px 0 0;
+	color: #646970;
+}
+
+.lbr-layout {
+	display: flex;
+	align-items: flex-start;
+	gap: 24px;
+}
+
+.lbr-main {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.lbr-sidebar {
+	flex: 0 0 280px;
+	margin-top: 20px;
+}
+
+.lbr-box {
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	padding: 16px;
+	margin-bottom: 16px;
+}
+
+.lbr-box h2 {
+	font-size: 14px;
+	margin: 0 0 10px;
+}
+
+.lbr-about {
+	border-top: 4px solid #1aa38c;
+}
+
+.lbr-logo {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 16px;
+	font-weight: 600;
+	color: #1d2327;
+	text-decoration: none;
+}
+
+.lbr-logo img {
+	border-radius: 8px;
+}
+
+.lbr-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 0;
+}
+
+.lbr-plugins {
+	margin: 0;
+}
+
+.lbr-plugins li {
+	margin: 0 0 10px;
+}
+
+.lbr-plugins li:last-child {
+	margin-bottom: 0;
+}
+
+.lbr-plugins a {
+	font-weight: 600;
+}
+
+.lbr-plugins span {
+	display: block;
+	color: #646970;
+	font-size: 12px;
+}
+
+.lbr-starter .button {
+	margin-right: 8px;
+}
+
+.lbr-starter .description {
+	display: block;
+	margin-top: 4px;
+}
+
+@media screen and (max-width: 960px) {
+	.lbr-layout {
+		display: block;
+	}
+
+	.lbr-sidebar {
+		max-width: 520px;
+	}
+}

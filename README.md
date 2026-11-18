@@ -1,0 +1,45 @@
+# Link in Bio Report
+
+Link in Bio Report is a WordPress plugin that counts taps on a site's link-in-bio pages (like `example.com/links/`, the page an Instagram or TikTok bio points to) without cookies, and emails a weekly or monthly report with a section for each page. No outside services: everything is logged in the plugin's own table and sent with `wp_mail`.
+
+- **WordPress.org:** not submitted yet (planned slug `link-in-bio-report`)
+- **Current release:** 2.2.0 · requires WordPress 6.2 and PHP 7.2 · tested up to WordPress 7.1
+- **License:** GPLv2 or later
+
+`readme.txt` is the WordPress.org plugin page (description, FAQ, changelog). `.wordpress-org/` holds the plugin directory's banner, icon and screenshots (SVN `assets/`).
+
+## How it works
+
+1. **Pick the links pages** in **Settings → Link in Bio Report**. The first is the main page; the report lists the pages in that order.
+2. **Every link on those pages is tracked automatically.** When a page is shown, each `http(s)` link is pointed at `/go/{slug}`. The page keeps its real URLs, so it can be edited in any page builder and new buttons are tracked with no setup. The slug and report label come from the nearest h2/h3 heading plus the button text (`/go/san-francisco-order-to-go/`). On every page but the main one, slugs start with the page's address (`/go/links-berkeley-order-to-go/`).
+3. **A tap on `/go/{slug}`** is logged, then 302-redirected to the destination with no-cache headers.
+4. **Visits** are logged by a small beacon (`/wp-json/link-in-bio-report/v1/view`), so they count even when the page comes from a full-page cache or CDN.
+5. **The report** goes out weekly (chosen day and hour, covering the 7 days before) or monthly (the 1st, covering the month before). Each report is a single WP-Cron event; the next one is scheduled after it runs and whenever the settings are saved.
+6. **No cookie banner on the links pages.** GDPR Cookie Compliance is handled out of the box; other consent plugins can be added with the `link_in_bio_report_consent_handlers` filter (see the FAQ in `readme.txt`).
+7. **Starter links page.** A "Links page" block pattern (offered when a new page is created in the block editor), and a button on the settings screen that creates a draft page from it and adds it to the links pages.
+
+## Before 2.2
+
+Versions up to 2.1 were a private plugin, Razorfrog Link Report, in a `link-report-tracker` folder with `lrt_` names. 2.2 renamed everything to `link-in-bio-report` / `link_in_bio_report_`. `tools/migrate-from-2.1.php` (`wp eval-file`, run between deactivating the old plugin and activating the new one) moves a site's table and options to the new names. It isn't shipped, and only those private installs need it. If two copies of the plugin are ever active, the second steps aside instead of crashing.
+
+## Hooks
+
+| Hook | Type | Use |
+|---|---|---|
+| `link_in_bio_report_consent_handlers` | filter | Array of name => callback; each runs on a links page (gets the page ID) to hide a consent plugin's banner. `gdpr-cookie-compliance` is built in. |
+| `link_in_bio_report_hide_cookie_banner` | filter | Bool, per page: return false to keep the banner on that page. Gets the setting and the page ID. |
+
+## Data
+
+- Table `{prefix}link_in_bio_report_clicks` (`event_type`, `slug`, `visitor`, `created_at`), rows kept 2 years.
+- Options `link_in_bio_report_settings`, `link_in_bio_report_auto_links`, `link_in_bio_report_db_version`, `link_in_bio_report_settings_version`; transients `link_in_bio_report_rl_*` (per-IP visit cap); the WP-Cron hook `link_in_bio_report_send_report`.
+- Deactivating stops the reports and keeps the data. Deleting the plugin runs `uninstall.php`, which drops the table, the options and the transients.
+
+## Checks
+
+Every push runs `.github/workflows/check.yml`:
+
+- `php -l` on every PHP file under PHP 7.2 and 8.4
+- PHP_CodeSniffer with `phpcs.xml.dist`: PHP 7.2+ compatibility (PHPCompatibilityWP) plus WordPress security sniffs (output escaping, nonces, input sanitizing, prepared SQL, deprecated functions)
+
+Run the same locally with `phpcs` from the repo root once WPCS and PHPCompatibilityWP are installed. Before a release, also run [Plugin Check](https://wordpress.org/plugins/plugin-check/) on a copy without the `.distignore` files.
