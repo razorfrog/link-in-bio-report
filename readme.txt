@@ -102,6 +102,7 @@ The plugin sets no cookies and uses no outside services. For each visit or tap i
 == Changelog ==
 
 = 2.2.1 =
+* Reply-To is blank on new installs (replies go to the From address); sites updating keep theirs.
 * A "Getting started" box on the settings screen: create the links page, then copy its address for your bio. It warns about a links page that isn't published yet and buttons that still link to "#".
 * Links pages can be shown on their own, without the theme's header, footer and page title (on for new installs; sites updating keep their pages as they are).
 * The links pages come first on the settings screen, and the starter page uses the site's name.

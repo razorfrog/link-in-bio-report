@@ -1796,7 +1796,7 @@ class Link_In_Bio_Report {
 	private function default_settings() {
 		return array(
 			'recipient'          => get_option( 'admin_email' ),
-			'reply_to'           => get_option( 'admin_email' ),
+			'reply_to'           => '',
 			'from_name'          => '',
 			'frequency'          => 'weekly',
 			'weekday'            => 1, // Monday.
