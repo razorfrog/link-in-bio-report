@@ -931,7 +931,7 @@ class Link_In_Bio_Report {
 		$this->purge_old_rows();
 
 		$settings   = $this->get_settings();
-		$recipients = array_filter( array_map( 'trim', explode( ',', $settings['recipient'] ) ) );
+		$recipients = array_filter( array_map( 'trim', explode( ',', $this->recipient( $settings ) ) ) );
 		if ( empty( $recipients ) ) {
 			return false;
 		}
@@ -1588,8 +1588,8 @@ class Link_In_Bio_Report {
 				<table class="form-table" role="presentation">
 					<tr>
 						<th scope="row"><label for="link_in_bio_report_recipient"><?php esc_html_e( 'Send report to', 'link-in-bio-report' ); ?></label></th>
-						<td><input name="link_in_bio_report_recipient" id="link_in_bio_report_recipient" type="text" class="regular-text" value="<?php echo esc_attr( $s['recipient'] ); ?>" />
-						<p class="description"><?php esc_html_e( 'Email address. Separate several with commas.', 'link-in-bio-report' ); ?></p></td>
+						<td><input name="link_in_bio_report_recipient" id="link_in_bio_report_recipient" type="text" class="regular-text" value="<?php echo esc_attr( $s['recipient'] ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>" />
+						<p class="description"><?php esc_html_e( 'Separate several addresses with commas. Leave blank to send it to the site’s admin email.', 'link-in-bio-report' ); ?></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'When', 'link-in-bio-report' ); ?></th>
@@ -1729,14 +1729,12 @@ class Link_In_Bio_Report {
 				<?php
 				if ( ! $published ) {
 					esc_html_e( 'Reports start once a links page is published.', 'link-in-bio-report' );
-				} elseif ( '' === trim( $s['recipient'] ) ) {
-					esc_html_e( 'Add an address under Report email to get the reports.', 'link-in-bio-report' );
 				} else {
 					printf(
 						/* translators: 1: when the next report is sent, 2: who gets it. */
 						esc_html__( 'Next report: %1$s, to %2$s.', 'link-in-bio-report' ),
 						esc_html( $next_str ),
-						esc_html( $s['recipient'] )
+						esc_html( $this->recipient( $s ) )
 					);
 				}
 				?>
@@ -1795,7 +1793,7 @@ class Link_In_Bio_Report {
 	 */
 	private function default_settings() {
 		return array(
-			'recipient'          => get_option( 'admin_email' ),
+			'recipient'          => '',
 			'reply_to'           => '',
 			'from_name'          => '',
 			'frequency'          => 'weekly',
@@ -1810,6 +1808,17 @@ class Link_In_Bio_Report {
 			'own_page'           => 1,
 			'links_raw'          => '',
 		);
+	}
+
+	/**
+	 * Who gets the report: the saved addresses, or the site's admin email when blank.
+	 *
+	 * @param array $s Settings.
+	 * @return string Comma-separated addresses.
+	 */
+	private function recipient( $s ) {
+		$to = trim( (string) $s['recipient'] );
+		return '' !== $to ? $to : (string) get_option( 'admin_email' );
 	}
 
 	/**
