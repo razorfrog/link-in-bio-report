@@ -3,7 +3,7 @@
 Link in Bio Report is a WordPress plugin that counts taps on a site's link-in-bio pages (like `example.com/links/`, the page an Instagram or TikTok bio points to) without cookies, and emails a weekly or monthly report with a section for each page. No outside services: everything is logged in the plugin's own table and sent with `wp_mail`.
 
 - **WordPress.org:** not submitted yet (planned slug `link-in-bio-report`)
-- **Current release:** 2.2.0 · requires WordPress 6.2 and PHP 7.2 · tested up to WordPress 7.1
+- **Current release:** 2.2.1 · requires WordPress 6.2 and PHP 7.2 · tested up to WordPress 7.1
 - **License:** GPLv2 or later
 
 `readme.txt` is the WordPress.org plugin page (description, FAQ, changelog). `.wordpress-org/` holds the plugin directory's banner, icon and screenshots (SVN `assets/`).
@@ -28,6 +28,8 @@ Versions up to 2.1 were a private plugin, Razorfrog Link Report, in a `link-repo
 |---|---|---|
 | `link_in_bio_report_consent_handlers` | filter | Array of name => callback; each runs on a links page (gets the page ID) to hide a consent plugin's banner. `gdpr-cookie-compliance` is built in. |
 | `link_in_bio_report_hide_cookie_banner` | filter | Bool, per page: return false to keep the banner on that page. Gets the setting and the page ID. |
+| `link_in_bio_report_client_ip` | filter | The visitor IP used for the visit rate limit and the anonymous visitor key. Defaults to `REMOTE_ADDR` only; proxy headers aren't trusted. |
+| `link_in_bio_report_own_page` | filter | Bool, per page: return false to show a links page with the theme's own template even when "Show the links pages on their own" is on. Gets the page ID. |
 
 ## Data
 

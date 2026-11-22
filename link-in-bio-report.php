@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Link in Bio Report
  * Description:       Counts taps on your link-in-bio pages without cookies and emails you a weekly or monthly report, with a section for each page. Works with any theme or page builder.
- * Version:           2.2.0
+ * Version:           2.2.1
  * Requires at least: 6.2
  * Requires PHP:      7.2
  * Author:            Razorfrog Web Design
@@ -32,7 +32,7 @@ class Link_In_Bio_Report {
 
 	const OPTION     = 'link_in_bio_report_settings';
 	const CRON_HOOK  = 'link_in_bio_report_send_report';
-	const VERSION    = '2.2.0';
+	const VERSION    = '2.2.1';
 	const DB_VERSION = '2';
 
 	/** Rows older than this are deleted when a report runs. */
@@ -47,9 +47,9 @@ class Link_In_Bio_Report {
 	/**
 	 * Settings format version. 2 added links_page_id, auto_track and hide_cookie_banner;
 	 * 3 added links_page_ids; 4 added the schedule, from_name and show_footer; 5 replaced
-	 * show_footer with footer_text.
+	 * show_footer with footer_text; 6 added own_page.
 	 */
-	const SETTINGS_VERSION = '5';
+	const SETTINGS_VERSION = '6';
 
 	/** Auto-found links that left the page drop out of the report after this many days (unless clicked). */
 	const AUTO_FORGET_DAYS = 30;
@@ -102,6 +102,7 @@ class Link_In_Bio_Report {
 
 		// On the links pages: send their links through /go/, and hide the cookie banner.
 		add_filter( 'the_content', array( $this, 'filter_content' ), 1000 );
+		add_filter( 'template_include', array( $this, 'own_page_template' ), 99 );
 		add_action( 'wp', array( $this, 'maybe_hide_cookie_banner' ) );
 
 		// The scheduled report.
@@ -111,6 +112,7 @@ class Link_In_Bio_Report {
 		add_action( 'admin_menu', array( $this, 'admin_menu' ) );
 		add_action( 'admin_init', array( $this, 'handle_admin_actions' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'admin_assets' ) );
+		add_action( 'admin_notices', array( $this, 'activation_notice' ) );
 		add_action( 'admin_post_link_in_bio_report_create_page', array( $this, 'create_starter_page' ) );
 
 		// Starter links page layout, offered when a new page is created in the block editor.
@@ -179,6 +181,11 @@ class Link_In_Bio_Report {
 				$s['footer_text'] = 'Sent automatically by Razorfrog.';
 			}
 			unset( $s['show_footer'] );
+			// 2.2.1 can show links pages without the theme's header and footer. Sites updating
+			// keep their pages as they are; new installs get it on.
+			if ( ! array_key_exists( 'own_page', $stored ) ) {
+				$s['own_page'] = 0;
+			}
 			update_option( self::OPTION, $s );
 			update_option( 'link_in_bio_report_settings_version', self::SETTINGS_VERSION );
 			// Before 2.2 the report was a recurring weekly event; 2.2 schedules each report on its own.
@@ -218,6 +225,25 @@ class Link_In_Bio_Report {
 		$self->add_rewrite();
 		flush_rewrite_rules();
 		$self->schedule_next();
+		set_transient( 'link_in_bio_report_activated', 1, 5 * MINUTE_IN_SECONDS );
+	}
+
+	/** Once, right after activation: points to the settings screen. */
+	public function activation_notice() {
+		if ( ! current_user_can( 'manage_options' ) || ! get_transient( 'link_in_bio_report_activated' ) ) {
+			return;
+		}
+		delete_transient( 'link_in_bio_report_activated' );
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( $screen && 'settings_page_link-in-bio-report' === $screen->id ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-success is-dismissible"><p>%1$s <a href="%2$s">%3$s</a></p></div>',
+			esc_html__( 'Link in Bio Report is on.', 'link-in-bio-report' ),
+			esc_url( admin_url( 'options-general.php?page=link-in-bio-report' ) ),
+			esc_html__( 'Set up your links page', 'link-in-bio-report' )
+		);
 	}
 
 	/** Stops the reports. The logged data stays until the plugin is deleted. */
@@ -415,18 +441,26 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * The visitor's IP address (Cloudflare or proxy header first). Never stored.
+	 * The visitor's IP address, used only to build hashed keys; never stored.
+	 *
+	 * Only REMOTE_ADDR is trusted: proxy headers like CF-Connecting-IP or X-Forwarded-For can be
+	 * sent by anyone. Behind Cloudflare or another proxy, the web server should restore the real
+	 * address into REMOTE_ADDR (most hosts do); a site that can't can supply the address it trusts
+	 * with the `link_in_bio_report_client_ip` filter.
 	 *
 	 * @return string
 	 */
 	private function client_ip() {
-		foreach ( array( 'HTTP_CF_CONNECTING_IP', 'HTTP_X_REAL_IP', 'REMOTE_ADDR' ) as $h ) {
-			$ip = isset( $_SERVER[ $h ] ) ? sanitize_text_field( wp_unslash( $_SERVER[ $h ] ) ) : '';
-			if ( '' !== $ip && filter_var( $ip, FILTER_VALIDATE_IP ) ) {
-				return $ip;
-			}
-		}
-		return '';
+		$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$ip = filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '';
+
+		/**
+		 * Filters the visitor IP used for the visit rate limit and the anonymous visitor key.
+		 *
+		 * @param string $ip The REMOTE_ADDR address, or '' when it isn't a valid IP.
+		 */
+		$filtered = apply_filters( 'link_in_bio_report_client_ip', $ip );
+		return is_string( $filtered ) && filter_var( $filtered, FILTER_VALIDATE_IP ) ? $filtered : $ip;
 	}
 
 	/**
@@ -467,6 +501,30 @@ class Link_In_Bio_Report {
 	/* ---------------------------------------------------------------------
 	 * The links pages: automatic /go/ links and no cookie banner
 	 * ------------------------------------------------------------------- */
+
+	/**
+	 * With "own_page" on, a links page is shown with only its content: no theme header,
+	 * footer or page title. The theme's styles still load through wp_head().
+	 *
+	 * @param string $template Template the theme chose.
+	 * @return string
+	 */
+	public function own_page_template( $template ) {
+		$s = $this->get_settings();
+		if ( empty( $s['own_page'] ) || ! is_page() || ! $this->is_links_page() ) {
+			return $template;
+		}
+		/**
+		 * Filters whether a links page is shown without the theme's header and footer.
+		 *
+		 * @param bool $own_page Whether to use the plugin's own page template.
+		 * @param int  $page_id  The links page.
+		 */
+		if ( ! apply_filters( 'link_in_bio_report_own_page', true, (int) get_queried_object_id() ) ) {
+			return $template;
+		}
+		return __DIR__ . '/templates/links-page.php';
+	}
 
 	/**
 	 * While a links page is being shown (published or previewed): its page ID. Otherwise 0.
@@ -762,8 +820,27 @@ class Link_In_Bio_Report {
 
 	/** Cron callback: sends the report, then schedules the next one. */
 	public function run_scheduled_report() {
-		$this->send_report();
+		// Nothing to report until a links page is published.
+		if ( $this->published_page_ids() ) {
+			$this->send_report();
+		}
 		$this->schedule_next();
+	}
+
+	/**
+	 * The links pages that are published, in report order.
+	 *
+	 * @return int[]
+	 */
+	private function published_page_ids() {
+		return array_values(
+			array_filter(
+				$this->page_ids(),
+				function ( $id ) {
+					return 'publish' === get_post_status( $id );
+				}
+			)
+		);
 	}
 
 	/** Replaces any scheduled report with one at the next send time from the settings. */
@@ -1202,6 +1279,16 @@ class Link_In_Bio_Report {
 			return;
 		}
 		wp_enqueue_style( 'link-in-bio-report-admin', plugins_url( 'assets/admin.css', __FILE__ ), array(), self::VERSION );
+		wp_register_script( 'link-in-bio-report-admin', false, array(), self::VERSION, true );
+		wp_enqueue_script( 'link-in-bio-report-admin' );
+		wp_add_inline_script(
+			'link-in-bio-report-admin',
+			"document.addEventListener('click',function(e){var b=e.target.closest('.lbr-copy');if(!b){return;}"
+			. "var f=document.getElementById(b.getAttribute('data-target'));if(!f){return;}f.select();"
+			. "var t=b.textContent,done=function(){b.textContent=b.getAttribute('data-done');setTimeout(function(){b.textContent=t;},2000);};"
+			. "var legacy=function(){try{document.execCommand('copy');done();}catch(x){}};"
+			. "if(navigator.clipboard){navigator.clipboard.writeText(f.value).then(done,legacy);}else{legacy();}});"
+		);
 	}
 
 	/** Registers the starter links page as a block pattern, offered for new pages. */
@@ -1232,7 +1319,7 @@ class Link_In_Bio_Report {
 	 *
 	 * @return string
 	 */
-	private function pattern_content() {
+	private function pattern_content( $name = '' ) {
 		$button = function ( $label ) {
 			return '<!-- wp:button {"width":100} --><div class="wp-block-button has-custom-width wp-block-button__width-100"><a class="wp-block-button__link wp-element-button" href="#">'
 				. esc_html( $label ) . '</a></div><!-- /wp:button -->';
@@ -1248,7 +1335,7 @@ class Link_In_Bio_Report {
 
 		return '<!-- wp:group {"layout":{"type":"constrained","contentSize":"480px"}} --><div class="wp-block-group">'
 			. '<!-- wp:site-logo {"width":96,"isLink":false,"align":"center"} /-->'
-			. '<!-- wp:heading {"textAlign":"center","level":1} --><h1 class="wp-block-heading has-text-align-center">' . esc_html__( 'Your name', 'link-in-bio-report' ) . '</h1><!-- /wp:heading -->'
+			. '<!-- wp:heading {"textAlign":"center","level":1} --><h1 class="wp-block-heading has-text-align-center">' . esc_html( '' !== $name ? $name : __( 'Your name', 'link-in-bio-report' ) ) . '</h1><!-- /wp:heading -->'
 			. '<!-- wp:paragraph {"align":"center"} --><p class="has-text-align-center">' . esc_html__( 'A line about you or your business.', 'link-in-bio-report' ) . '</p><!-- /wp:paragraph -->'
 			. $buttons( array( __( 'Shop online', 'link-in-bio-report' ), __( 'Sign up for our newsletter', 'link-in-bio-report' ) ) )
 			. $heading( __( 'Visit us', 'link-in-bio-report' ) )
@@ -1272,7 +1359,7 @@ class Link_In_Bio_Report {
 				'post_status'  => 'draft',
 				'post_title'   => __( 'Links', 'link-in-bio-report' ),
 				'post_name'    => 'links',
-				'post_content' => $this->pattern_content(),
+				'post_content' => $this->pattern_content( wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ),
 			),
 			true
 		);
@@ -1315,6 +1402,7 @@ class Link_In_Bio_Report {
 			'links_path'         => $page_id ? get_page_uri( $page_id ) : 'links',
 			'auto_track'         => empty( $_POST['link_in_bio_report_auto_track'] ) ? 0 : 1,
 			'hide_cookie_banner' => empty( $_POST['link_in_bio_report_hide_cookie_banner'] ) ? 0 : 1,
+			'own_page'           => empty( $_POST['link_in_bio_report_own_page'] ) ? 0 : 1,
 			'links_raw'          => isset( $_POST['link_in_bio_report_links_raw'] ) ? sanitize_textarea_field( wp_unslash( $_POST['link_in_bio_report_links_raw'] ) ) : '',
 		);
 		update_option( self::OPTION, $settings );
@@ -1382,21 +1470,101 @@ class Link_In_Bio_Report {
 				<div class="notice notice-<?php echo 'error' === $this->notice['type'] ? 'error' : 'success'; ?> is-dismissible"><p><?php echo esc_html( $this->notice['msg'] ); ?></p></div>
 			<?php endif; ?>
 
-			<p>
-				<?php
-				printf(
-					/* translators: %s: example tracking URL. */
-					esc_html__( 'Choose the pages your Instagram, TikTok or other social bios link to. Every button on them is sent through %s automatically, so taps are counted with no extra setup, and one report with a section per page is emailed to you. Nothing is stored in visitors’ browsers, and taps by logged-in editors aren’t counted.', 'link-in-bio-report' ),
-					'<code>' . esc_html( home_url( '/go/…' ) ) . '</code>'
-				);
-				?>
-			</p>
-			<p><strong><?php esc_html_e( 'Next report:', 'link-in-bio-report' ); ?></strong> <?php echo esc_html( $next_str ); ?></p>
+			<p class="lbr-intro"><?php esc_html_e( 'Make a links page for your Instagram, TikTok or other social bios. Every button on it is counted, and a report of visits and taps is emailed to you. Nothing is stored in visitors’ browsers, and your own visits while logged in aren’t counted.', 'link-in-bio-report' ); ?></p>
 
 			<div class="lbr-layout">
 			<div class="lbr-main">
+			<?php $this->getting_started( $s, $next_str ); ?>
 			<form method="post">
 				<?php wp_nonce_field( 'link_in_bio_report_save' ); ?>
+				<h2 class="title" id="lbr-links-pages"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></h2>
+				<table class="form-table" role="presentation">
+					<tr>
+						<th scope="row"><label for="link_in_bio_report_links_page_ids_0"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></label></th>
+						<td>
+						<?php
+						$ids   = $this->page_ids();
+						$ids[] = 0; // An empty picker to add another page.
+						foreach ( $ids as $i => $id ) {
+							if ( 0 === $i ) {
+								$none = __( '— Choose a page —', 'link-in-bio-report' );
+							} elseif ( $id ) {
+								$none = __( '— Remove this page —', 'link-in-bio-report' );
+							} else {
+								$none = __( '— Add another page —', 'link-in-bio-report' );
+							}
+							echo '<p>';
+							wp_dropdown_pages(
+								array(
+									'name'              => 'link_in_bio_report_links_page_ids[]',
+									'id'                => 'link_in_bio_report_links_page_ids_' . absint( $i ),
+									'selected'          => (int) $id,
+									'show_option_none'  => esc_html( $none ),
+									'option_none_value' => 0,
+									'post_status'       => array( 'publish', 'draft', 'pending', 'private' ),
+								)
+							);
+							if ( 0 === $i ) {
+								echo ' <span class="description">' . esc_html__( 'Main page', 'link-in-bio-report' ) . '</span>';
+							}
+							echo '</p>';
+						}
+						?>
+						<p class="description"><?php esc_html_e( 'The page your bio links to. Have more than one bio, such as one per location? Add a page for each; the report has a section for each, in this order.', 'link-in-bio-report' ); ?></p>
+						<?php if ( current_user_can( 'publish_pages' ) && $this->page_ids() ) : ?>
+							<p class="lbr-starter">
+								<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=link_in_bio_report_create_page' ), 'link_in_bio_report_create_page' ) ); ?>"><?php esc_html_e( 'Create a links page from the starter layout', 'link-in-bio-report' ); ?></a>
+								<span class="description"><?php esc_html_e( 'Adds a draft page with your logo, name, buttons and social icons, and opens it in the editor. In the block editor it’s also offered as the “Links page” pattern.', 'link-in-bio-report' ); ?></span>
+							</p>
+						<?php endif; ?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'On the links pages', 'link-in-bio-report' ); ?></th>
+						<td>
+							<label><input name="link_in_bio_report_auto_track" type="checkbox" value="1" <?php checked( ! empty( $s['auto_track'] ) ); ?> /> <?php esc_html_e( 'Track every link on the page automatically', 'link-in-bio-report' ); ?></label><br />
+							<label><input name="link_in_bio_report_own_page" type="checkbox" value="1" <?php checked( ! empty( $s['own_page'] ) ); ?> /> <?php esc_html_e( 'Show the links pages on their own, without the site’s header, footer and page title', 'link-in-bio-report' ); ?></label><br />
+							<label><input name="link_in_bio_report_hide_cookie_banner" type="checkbox" value="1" <?php checked( ! empty( $s['hide_cookie_banner'] ) ); ?> /> <?php esc_html_e( 'Hide the cookie banner (GDPR Cookie Compliance; other consent plugins can be added with a filter)', 'link-in-bio-report' ); ?></label>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Tracked links', 'link-in-bio-report' ); ?></th>
+						<td>
+						<?php
+						$manual = $this->parse_manual_links( $s );
+						$auto   = array_diff_key( $this->parse_links( true ), $manual );
+						if ( empty( $auto ) ) {
+							echo '<p class="description">' . esc_html__( 'None yet. The buttons on your links pages show up here once a page has been viewed (a preview counts), each with the address it is counted under.', 'link-in-bio-report' ) . '</p>';
+						} else {
+							$stored = get_option( self::AUTO_OPTION, array() );
+							$pages  = $this->page_ids();
+							echo '<table class="widefat striped" style="max-width:720px"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Tracking URL', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
+							foreach ( $auto as $slug => $link ) {
+								$p = isset( $stored[ $slug ]['page'] ) ? (int) $stored[ $slug ]['page'] : 0;
+								$p = in_array( $p, $pages, true ) ? $p : ( $pages ? $pages[0] : 0 );
+								echo '<tr><td>' . esc_html( $link['label'] ) . '<br /><small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
+							}
+							echo '</tbody></table>';
+						}
+						?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="link_in_bio_report_links_raw"><?php esc_html_e( 'Extra links (optional)', 'link-in-bio-report' ); ?></label></th>
+						<td>
+							<textarea name="link_in_bio_report_links_raw" id="link_in_bio_report_links_raw" rows="6" class="large-text code"><?php echo esc_textarea( $s['links_raw'] ); ?></textarea>
+							<p class="description">
+								<?php
+								printf(
+									/* translators: %s: the line format. */
+									esc_html__( 'For /go/ links used somewhere other than the links pages, or to name a slug yourself. One per line: %s', 'link-in-bio-report' ),
+									'<code>Label | slug | https://destination-url</code>'
+								);
+								?>
+							</p>
+						</td>
+					</tr>
+				</table>
 				<h2 class="title"><?php esc_html_e( 'Report email', 'link-in-bio-report' ); ?></h2>
 				<table class="form-table" role="presentation">
 					<tr>
@@ -1447,102 +1615,6 @@ class Link_In_Bio_Report {
 					</tr>
 				</table>
 
-				<h2 class="title"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></h2>
-				<table class="form-table" role="presentation">
-					<tr>
-						<th scope="row"><label for="link_in_bio_report_links_page_ids_0"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></label></th>
-						<td>
-						<?php
-						$ids   = $this->page_ids();
-						$ids[] = 0; // An empty picker to add another page.
-						foreach ( $ids as $i => $id ) {
-							if ( 0 === $i ) {
-								$none = __( '— Choose a page —', 'link-in-bio-report' );
-							} elseif ( $id ) {
-								$none = __( '— Remove this page —', 'link-in-bio-report' );
-							} else {
-								$none = __( '— Add another page —', 'link-in-bio-report' );
-							}
-							echo '<p>';
-							wp_dropdown_pages(
-								array(
-									'name'              => 'link_in_bio_report_links_page_ids[]',
-									'id'                => 'link_in_bio_report_links_page_ids_' . absint( $i ),
-									'selected'          => (int) $id,
-									'show_option_none'  => esc_html( $none ),
-									'option_none_value' => 0,
-									'post_status'       => array( 'publish', 'draft', 'pending', 'private' ),
-								)
-							);
-							if ( 0 === $i ) {
-								echo ' <span class="description">' . esc_html__( 'Main page', 'link-in-bio-report' ) . '</span>';
-							}
-							echo '</p>';
-						}
-						?>
-						<p class="description">
-							<?php
-							printf(
-								/* translators: 1: example /go/ URL on the main page, 2: example /go/ URL on another page. */
-								esc_html__( 'The report lists the pages in this order. Links on the main page get /go/ URLs of their own (%1$s); on the other pages they start with the page’s address (%2$s), so each page is counted separately.', 'link-in-bio-report' ),
-								'<code>/go/oakland-order-to-go/</code>',
-								'<code>/go/links-oakland-order-to-go/</code>'
-							);
-							?>
-						</p>
-						<?php if ( current_user_can( 'publish_pages' ) ) : ?>
-							<p class="lbr-starter">
-								<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=link_in_bio_report_create_page' ), 'link_in_bio_report_create_page' ) ); ?>"><?php esc_html_e( 'Create a links page from the starter layout', 'link-in-bio-report' ); ?></a>
-								<span class="description"><?php esc_html_e( 'Adds a draft page with a logo, a short line, buttons and social icons, and opens it in the editor. In the block editor it’s also offered as the “Links page” pattern.', 'link-in-bio-report' ); ?></span>
-							</p>
-						<?php endif; ?>
-						</td>
-					</tr>
-					<tr>
-						<th scope="row"><?php esc_html_e( 'On the links pages', 'link-in-bio-report' ); ?></th>
-						<td>
-							<label><input name="link_in_bio_report_auto_track" type="checkbox" value="1" <?php checked( ! empty( $s['auto_track'] ) ); ?> /> <?php esc_html_e( 'Track every link on the page automatically', 'link-in-bio-report' ); ?></label><br />
-							<label><input name="link_in_bio_report_hide_cookie_banner" type="checkbox" value="1" <?php checked( ! empty( $s['hide_cookie_banner'] ) ); ?> /> <?php esc_html_e( 'Hide the cookie banner (GDPR Cookie Compliance; other consent plugins can be added with a filter)', 'link-in-bio-report' ); ?></label>
-						</td>
-					</tr>
-					<tr>
-						<th scope="row"><?php esc_html_e( 'Tracked links', 'link-in-bio-report' ); ?></th>
-						<td>
-						<?php
-						$manual = $this->parse_manual_links( $s );
-						$auto   = array_diff_key( $this->parse_links( true ), $manual );
-						if ( empty( $auto ) ) {
-							echo '<p class="description">' . esc_html__( 'None found yet. They appear here once a links page has been viewed (a preview counts).', 'link-in-bio-report' ) . '</p>';
-						} else {
-							$stored = get_option( self::AUTO_OPTION, array() );
-							$pages  = $this->page_ids();
-							echo '<table class="widefat striped" style="max-width:720px"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Tracking URL', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
-							foreach ( $auto as $slug => $link ) {
-								$p = isset( $stored[ $slug ]['page'] ) ? (int) $stored[ $slug ]['page'] : 0;
-								$p = in_array( $p, $pages, true ) ? $p : ( $pages ? $pages[0] : 0 );
-								echo '<tr><td>' . esc_html( $link['label'] ) . '<br /><small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
-							}
-							echo '</tbody></table>';
-						}
-						?>
-						</td>
-					</tr>
-					<tr>
-						<th scope="row"><label for="link_in_bio_report_links_raw"><?php esc_html_e( 'Extra links (optional)', 'link-in-bio-report' ); ?></label></th>
-						<td>
-							<textarea name="link_in_bio_report_links_raw" id="link_in_bio_report_links_raw" rows="6" class="large-text code"><?php echo esc_textarea( $s['links_raw'] ); ?></textarea>
-							<p class="description">
-								<?php
-								printf(
-									/* translators: %s: the line format. */
-									esc_html__( 'For /go/ links used somewhere other than the links pages, or to name a slug yourself. One per line: %s', 'link-in-bio-report' ),
-									'<code>Label | slug | https://destination-url</code>'
-								);
-								?>
-							</p>
-						</td>
-					</tr>
-				</table>
 				<p class="submit">
 					<button type="submit" name="link_in_bio_report_action" value="save" class="button button-primary"><?php esc_html_e( 'Save changes', 'link-in-bio-report' ); ?></button>
 					<button type="submit" name="link_in_bio_report_action" value="test" class="button"><?php esc_html_e( 'Save and send a test report now', 'link-in-bio-report' ); ?></button>
@@ -1551,6 +1623,105 @@ class Link_In_Bio_Report {
 			</div>
 			<?php $this->sidebar(); ?>
 			</div>
+		</div>
+		<?php
+	}
+
+	/**
+	 * The "Getting started" box: the steps from no page to a counted bio link, with the
+	 * address to put in the bio once a page is published.
+	 *
+	 * @param array  $s        Settings.
+	 * @param string $next_str When the next report goes out.
+	 */
+	private function getting_started( $s, $next_str ) {
+		$ids       = $this->page_ids();
+		$published = $this->published_page_ids();
+		$problems  = array();
+		foreach ( $ids as $id ) {
+			$post = get_post( $id );
+			if ( ! $post ) {
+				continue;
+			}
+			$edit = get_edit_post_link( $id );
+			if ( 'publish' !== $post->post_status ) {
+				$problems[] = sprintf(
+					/* translators: 1: page title, 2: link to edit the page. */
+					__( '%1$s isn’t published yet, so nothing on it is counted. %2$s', 'link-in-bio-report' ),
+					'<strong>' . esc_html( get_the_title( $id ) ) . '</strong>',
+					$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit and publish it', 'link-in-bio-report' ) . '</a>' : ''
+				);
+			}
+			$placeholders = preg_match_all( '/href="#"|"url":"#"/', $post->post_content );
+			if ( $placeholders ) {
+				$problems[] = sprintf(
+					/* translators: 1: number of links, 2: page title, 3: link to edit the page. */
+					_n( '%1$d button or icon on %2$s still links to “#”. Give it a real address. %3$s', '%1$d buttons or icons on %2$s still link to “#”. Give them real addresses. %3$s', $placeholders, 'link-in-bio-report' ),
+					(int) $placeholders,
+					'<strong>' . esc_html( get_the_title( $id ) ) . '</strong>',
+					$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit the page', 'link-in-bio-report' ) . '</a>' : ''
+				);
+			}
+		}
+		$allowed = array(
+			'a'      => array( 'href' => array() ),
+			'strong' => array(),
+		);
+		$ready   = $published && ! $problems;
+		?>
+		<div class="lbr-box lbr-start<?php echo $ready ? ' is-ready' : ''; ?>">
+			<h2><?php echo $ready ? esc_html__( 'Your links page is counting', 'link-in-bio-report' ) : esc_html__( 'Getting started', 'link-in-bio-report' ); ?></h2>
+			<?php if ( ! $ids ) : ?>
+				<ol>
+					<li>
+						<?php esc_html_e( 'Make your links page.', 'link-in-bio-report' ); ?>
+						<?php if ( current_user_can( 'publish_pages' ) ) : ?>
+							<a class="button button-primary lbr-start-button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=link_in_bio_report_create_page' ), 'link_in_bio_report_create_page' ) ); ?>"><?php esc_html_e( 'Create a links page', 'link-in-bio-report' ); ?></a>
+						<?php endif; ?>
+						<span class="description"><?php esc_html_e( 'Or choose a page you already have under Links pages below.', 'link-in-bio-report' ); ?></span>
+					</li>
+					<li><?php esc_html_e( 'Put your own buttons on it and publish it.', 'link-in-bio-report' ); ?></li>
+					<li><?php esc_html_e( 'Copy its address from here into your Instagram or TikTok bio.', 'link-in-bio-report' ); ?></li>
+				</ol>
+			<?php else : ?>
+				<?php foreach ( $problems as $problem ) : ?>
+					<p class="lbr-warning"><?php echo wp_kses( $problem, $allowed ); ?></p>
+				<?php endforeach; ?>
+				<?php foreach ( $published as $id ) : ?>
+					<?php $field = 'lbr-bio-url-' . (int) $id; ?>
+					<p class="lbr-bio">
+						<label for="<?php echo esc_attr( $field ); ?>">
+							<?php
+							if ( 1 === count( $published ) ) {
+								esc_html_e( 'Put this address in your bio:', 'link-in-bio-report' );
+							} else {
+								/* translators: %s: page title. */
+								echo esc_html( sprintf( __( 'Bio address for %s:', 'link-in-bio-report' ), get_the_title( $id ) ) );
+							}
+							?>
+						</label>
+						<input type="text" readonly class="regular-text code" id="<?php echo esc_attr( $field ); ?>" value="<?php echo esc_attr( get_permalink( $id ) ); ?>" />
+						<button type="button" class="button lbr-copy" data-target="<?php echo esc_attr( $field ); ?>" data-done="<?php esc_attr_e( 'Copied', 'link-in-bio-report' ); ?>"><?php esc_html_e( 'Copy', 'link-in-bio-report' ); ?></button>
+						<a href="<?php echo esc_url( get_permalink( $id ) ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'View', 'link-in-bio-report' ); ?></a>
+					</p>
+				<?php endforeach; ?>
+			<?php endif; ?>
+			<p class="lbr-next">
+				<?php
+				if ( ! $published ) {
+					esc_html_e( 'Reports start once a links page is published.', 'link-in-bio-report' );
+				} elseif ( '' === trim( $s['recipient'] ) ) {
+					esc_html_e( 'Add an address under Report email to get the reports.', 'link-in-bio-report' );
+				} else {
+					printf(
+						/* translators: 1: when the next report is sent, 2: who gets it. */
+						esc_html__( 'Next report: %1$s, to %2$s.', 'link-in-bio-report' ),
+						esc_html( $next_str ),
+						esc_html( $s['recipient'] )
+					);
+				}
+				?>
+			</p>
 		</div>
 		<?php
 	}
@@ -1617,6 +1788,7 @@ class Link_In_Bio_Report {
 			'links_page_ids'     => array(),
 			'auto_track'         => 1,
 			'hide_cookie_banner' => 1,
+			'own_page'           => 1,
 			'links_raw'          => '',
 		);
 	}

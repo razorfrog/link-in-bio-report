@@ -4,7 +4,7 @@ Tags: link in bio, click tracking, link tracking, analytics, email report
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 2.2.0
+Stable tag: 2.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,9 +34,11 @@ The slug and the label in the report come from the nearest heading plus the butt
 
 == Installation ==
 
-1. Install and activate the plugin from the Plugins screen.
-2. Go to **Settings → Link in Bio Report**. Choose your links page (a page with the address `/links/` is picked automatically), set who gets the report and when, and click **Save and send a test report now**.
-3. View the links page once (a preview is enough). The **Tracked links** table then lists every link it found and its tracking URL.
+1. Install and activate the plugin, then go to **Settings → Link in Bio Report**.
+2. Click **Create a links page**, or choose a page you already have (a page at `/links/` is picked automatically).
+3. Put your own buttons and links on the page and publish it.
+4. Copy the address shown under **Getting started** into your Instagram or TikTok bio.
+5. Check who gets the report and when, and click **Save and send a test report now** to see one.
 
 If a security plugin blocks the REST API for visitors, allow `/wp-json/link-in-bio-report/v1/view` so visits can be counted.
 
@@ -71,6 +73,18 @@ GDPR Cookie Compliance is supported out of the box. For another consent plugin, 
 
 Each callback runs on the `wp` action of a links page and receives the page ID. To keep the banner on a particular page, return false from `link_in_bio_report_hide_cookie_banner`, which receives the setting and the page ID.
 
+= My site is behind Cloudflare or another proxy. Do visitor counts still work? =
+
+The plugin reads the visitor's address only from the server's connection (REMOTE_ADDR), because proxy headers can be faked. Most hosts restore the real address there for Cloudflare traffic. If yours doesn't, every visitor looks like the proxy, and you can pass the address your server trusts with the `link_in_bio_report_client_ip` filter. The address is only used to build an anonymous, salted key and is never stored.
+
+= Can the links page leave out my site's header and menu? =
+
+Yes. **Show the links pages on their own** (on by default) shows only the page content, with your theme's fonts and colors but without its header, footer and page title. Turn it off to show the page like any other. Developers can decide per page with the `link_in_bio_report_own_page` filter.
+
+= What are the /go/ addresses in the Tracked links table? =
+
+Each button is counted under an address like `/go/order-online/`, made from the nearest heading and the button text, so two "Order online" buttons under different headings are counted separately. On every links page but the first, the address starts with the page's own address. You never need to type these; the plugin points the buttons at them when the page is shown.
+
 = Does it send data anywhere? =
 
 No. Everything is stored in a table in your own WordPress database, and the report is sent with your site's own email (`wp_mail`).
@@ -86,6 +100,13 @@ The plugin sets no cookies and uses no outside services. For each visit or tap i
 3. A links page made from the starter layout.
 
 == Changelog ==
+
+= 2.2.1 =
+* A "Getting started" box on the settings screen: create the links page, then copy its address for your bio. It warns about a links page that isn't published yet and buttons that still link to "#".
+* Links pages can be shown on their own, without the theme's header, footer and page title (on for new installs; sites updating keep their pages as they are).
+* The links pages come first on the settings screen, and the starter page uses the site's name.
+* No report is sent until a links page is published.
+* Security: the visit counter's rate limit uses only the server's connection address (REMOTE_ADDR), not proxy headers that a visitor can fake. New `link_in_bio_report_client_ip` filter for sites behind a proxy that doesn't pass on the real address.
 
 = 2.2.0 =
 * First release on WordPress.org.
