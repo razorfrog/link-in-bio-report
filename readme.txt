@@ -36,7 +36,7 @@ The slug and the label in the report come from the nearest heading plus the butt
 
 1. Install and activate the plugin, then go to **Settings → Link in Bio Report**.
 2. Click **Create a links page**, or choose a page you already have (a page at `/links/` is picked automatically).
-3. Put your own buttons and links on the page and publish it.
+3. Point each button straight at where it should go (your shop, menu, map) and publish the page. Don't add `/go/` yourself: the plugin does that when the page is shown.
 4. Copy the address shown under **Getting started** into your Instagram or TikTok bio.
 5. Check who gets the report and when, and click **Save and send a test report now** to see one.
 

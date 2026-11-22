@@ -1522,7 +1522,7 @@ class Link_In_Bio_Report {
 					<tr>
 						<th scope="row"><?php esc_html_e( 'On the links pages', 'link-in-bio-report' ); ?></th>
 						<td>
-							<label><input name="link_in_bio_report_auto_track" type="checkbox" value="1" <?php checked( ! empty( $s['auto_track'] ) ); ?> /> <?php esc_html_e( 'Track every link on the page automatically', 'link-in-bio-report' ); ?></label><br />
+							<label><input name="link_in_bio_report_auto_track" type="checkbox" value="1" <?php checked( ! empty( $s['auto_track'] ) ); ?> /> <?php esc_html_e( 'Count taps on every link on the page (you keep the real addresses on the page; the plugin swaps in its own /go/ addresses when the page is shown)', 'link-in-bio-report' ); ?></label><br />
 							<label><input name="link_in_bio_report_own_page" type="checkbox" value="1" <?php checked( ! empty( $s['own_page'] ) ); ?> /> <?php esc_html_e( 'Show the links pages on their own, without the site’s header, footer and page title', 'link-in-bio-report' ); ?></label><br />
 							<label><input name="link_in_bio_report_hide_cookie_banner" type="checkbox" value="1" <?php checked( ! empty( $s['hide_cookie_banner'] ) ); ?> /> <?php esc_html_e( 'Hide the cookie banner (GDPR Cookie Compliance; other consent plugins can be added with a filter)', 'link-in-bio-report' ); ?></label>
 						</td>
@@ -1534,17 +1534,18 @@ class Link_In_Bio_Report {
 						$manual = $this->parse_manual_links( $s );
 						$auto   = array_diff_key( $this->parse_links( true ), $manual );
 						if ( empty( $auto ) ) {
-							echo '<p class="description">' . esc_html__( 'None yet. The buttons on your links pages show up here once a page has been viewed (a preview counts), each with the address it is counted under.', 'link-in-bio-report' ) . '</p>';
+							echo '<p class="description">' . esc_html__( 'None yet. The buttons on your links pages show up here once a page has been viewed (a preview counts).', 'link-in-bio-report' ) . '</p>';
 						} else {
 							$stored = get_option( self::AUTO_OPTION, array() );
 							$pages  = $this->page_ids();
-							echo '<table class="widefat striped" style="max-width:720px"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Tracking URL', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
+							echo '<table class="widefat striped" style="max-width:720px"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Counted as', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
 							foreach ( $auto as $slug => $link ) {
 								$p = isset( $stored[ $slug ]['page'] ) ? (int) $stored[ $slug ]['page'] : 0;
 								$p = in_array( $p, $pages, true ) ? $p : ( $pages ? $pages[0] : 0 );
 								echo '<tr><td>' . esc_html( $link['label'] ) . '<br /><small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
 							}
 							echo '</tbody></table>';
+							echo '<p class="description">' . esc_html__( 'Nothing to copy here: the plugin points each button at its “Counted as” address when the page is shown. Keep the real addresses on the page.', 'link-in-bio-report' ) . '</p>';
 						}
 						?>
 						</td>
@@ -1680,7 +1681,7 @@ class Link_In_Bio_Report {
 						<?php endif; ?>
 						<span class="description"><?php esc_html_e( 'Or choose a page you already have under Links pages below.', 'link-in-bio-report' ); ?></span>
 					</li>
-					<li><?php esc_html_e( 'Put your own buttons on it and publish it.', 'link-in-bio-report' ); ?></li>
+					<li><?php esc_html_e( 'Point each button straight at where it should go (your shop, menu, map), then publish the page. Use the real addresses: the plugin counts the taps for you.', 'link-in-bio-report' ); ?></li>
 					<li><?php esc_html_e( 'Copy its address from here into your Instagram or TikTok bio.', 'link-in-bio-report' ); ?></li>
 				</ol>
 			<?php else : ?>
