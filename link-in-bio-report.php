@@ -1641,11 +1641,11 @@ class Link_In_Bio_Report {
 						} else {
 							$stored = get_option( self::AUTO_OPTION, array() );
 							$pages  = $this->page_ids();
-							echo '<table class="widefat striped" style="max-width:720px"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Counted as', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
+							echo '<table class="widefat striped lbr-tracked"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Counted as', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
 							foreach ( $auto as $slug => $link ) {
 								$p = isset( $stored[ $slug ]['page'] ) ? (int) $stored[ $slug ]['page'] : 0;
 								$p = in_array( $p, $pages, true ) ? $p : ( $pages ? $pages[0] : 0 );
-								echo '<tr><td>' . esc_html( $link['label'] ) . '<br /><small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
+								echo '<tr><td>' . esc_html( $link['label'] ) . '<small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
 							}
 							echo '</tbody></table>';
 							echo '<p class="description">' . esc_html__( 'Nothing to copy here: the plugin points each button at its “Counted as” address when the page is shown. Keep the real addresses on the page.', 'link-in-bio-report' ) . '</p>';

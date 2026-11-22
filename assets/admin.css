@@ -225,7 +225,18 @@
 	margin-right: 8px;
 }
 
-/* Advanced (Extra links), closed by default. */
-.lbr-advanced { margin: 8px 0 16px; }
-.lbr-advanced > summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 6px 0; }
-.lbr-advanced[open] > summary { margin-bottom: 0; }
+/* Tracked links table. It sits inside a .form-table cell, so undo the form-table th/td styles. */
+.lbr-tracked { max-width: 760px; table-layout: auto; }
+.form-table .lbr-tracked th,
+.form-table .lbr-tracked td { width: auto; padding: 10px 12px; margin: 0; line-height: 1.4; vertical-align: top; font-size: 13px; }
+.form-table .lbr-tracked thead th { font-weight: 600; padding-top: 8px; padding-bottom: 8px; }
+.lbr-tracked small { display: block; margin-top: 2px; color: #646970; word-break: break-all; }
+.lbr-tracked code { display: inline-block; padding: 2px 6px; font-size: 12px; line-height: 1.5; word-break: break-all; }
+.lbr-tracked + .description { margin-top: 8px; max-width: 760px; }
+
+/* Advanced (Extra links), closed by default. Lines up with the row labels above. */
+.lbr-advanced { margin: 8px 0 0; padding: 0; }
+.lbr-advanced > summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #1d2327; padding: 4px 0; }
+.lbr-advanced > summary:hover { color: #2271b1; }
+.lbr-advanced > .form-table { margin-top: 0; }
+.lbr-advanced + h2.title { margin-top: 24px; padding-top: 18px; border-top: 1px solid #dcdcde; max-width: 960px; }
