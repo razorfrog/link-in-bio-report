@@ -1480,35 +1480,53 @@ class Link_In_Bio_Report {
 				<h2 class="title" id="lbr-links-pages"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></h2>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th scope="row"><label for="link_in_bio_report_links_page_ids_0"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></label></th>
+						<th scope="row"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></th>
 						<td>
 						<?php
 						$ids   = $this->page_ids();
 						$ids[] = 0; // An empty picker to add another page.
+						echo '<div class="lbr-pages">';
 						foreach ( $ids as $i => $id ) {
+							$field = 'link_in_bio_report_links_page_ids_' . absint( $i );
 							if ( 0 === $i ) {
-								$none = __( '— Choose a page —', 'link-in-bio-report' );
+								$label = __( 'Main page', 'link-in-bio-report' );
+								$none  = __( '— Choose a page —', 'link-in-bio-report' );
 							} elseif ( $id ) {
-								$none = __( '— Remove this page —', 'link-in-bio-report' );
+								/* translators: %d: position of the page in the report (2, 3, ...). */
+								$label = sprintf( __( 'Page %d', 'link-in-bio-report' ), $i + 1 );
+								$none  = __( '— Remove this page —', 'link-in-bio-report' );
 							} else {
-								$none = __( '— Add another page —', 'link-in-bio-report' );
+								$label = __( 'Add a page', 'link-in-bio-report' );
+								$none  = __( '— Choose a page —', 'link-in-bio-report' );
 							}
-							echo '<p>';
+							echo '<div class="lbr-page-row' . ( 0 === $i ? ' is-main' : '' ) . ( $id ? '' : ' is-empty' ) . '">';
+							echo '<label class="lbr-page-label" for="' . esc_attr( $field ) . '">' . esc_html( $label ) . '</label>';
 							wp_dropdown_pages(
 								array(
 									'name'              => 'link_in_bio_report_links_page_ids[]',
-									'id'                => 'link_in_bio_report_links_page_ids_' . absint( $i ),
+									'id'                => esc_attr( $field ),
 									'selected'          => (int) $id,
 									'show_option_none'  => esc_html( $none ),
 									'option_none_value' => 0,
 									'post_status'       => array( 'publish', 'draft', 'pending', 'private' ),
 								)
 							);
-							if ( 0 === $i ) {
-								echo ' <span class="description">' . esc_html__( 'Main page', 'link-in-bio-report' ) . '</span>';
+							if ( $id && get_post( $id ) ) {
+								echo '<span class="lbr-page-links">';
+								if ( 'publish' === get_post_status( $id ) ) {
+									echo '<a href="' . esc_url( get_permalink( $id ) ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'View', 'link-in-bio-report' ) . '</a>';
+								} else {
+									echo '<span class="lbr-draft">' . esc_html__( 'Not published', 'link-in-bio-report' ) . '</span>';
+								}
+								$edit = get_edit_post_link( $id );
+								if ( $edit ) {
+									echo ' <a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit', 'link-in-bio-report' ) . '</a>';
+								}
+								echo '</span>';
 							}
-							echo '</p>';
+							echo '</div>';
 						}
+						echo '</div>';
 						?>
 						<p class="description"><?php esc_html_e( 'The page your bio links to. Have more than one bio, such as one per location? Add a page for each; the report has a section for each, in this order.', 'link-in-bio-report' ); ?></p>
 						<?php if ( current_user_can( 'publish_pages' ) && $this->page_ids() ) : ?>
