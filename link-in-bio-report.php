@@ -1091,7 +1091,8 @@ class Link_In_Bio_Report {
 
 		$html     = $this->render_email( $site, $window, $out, $totals, $settings['footer_text'] );
 		$headers  = array( 'Content-Type: text/html; charset=UTF-8' );
-		$reply_to = sanitize_email( $settings['reply_to'] );
+		// Blank: replies go to the site's admin email rather than the usual no-reply From address.
+		$reply_to = sanitize_email( '' !== trim( (string) $settings['reply_to'] ) ? $settings['reply_to'] : get_option( 'admin_email' ) );
 		if ( $reply_to ) {
 			$headers[] = 'Reply-To: ' . $reply_to;
 		}
@@ -1624,8 +1625,8 @@ class Link_In_Bio_Report {
 					</tr>
 					<tr>
 						<th scope="row"><label for="link_in_bio_report_reply_to"><?php esc_html_e( 'Reply-To', 'link-in-bio-report' ); ?></label></th>
-						<td><input name="link_in_bio_report_reply_to" id="link_in_bio_report_reply_to" type="email" class="regular-text" value="<?php echo esc_attr( $s['reply_to'] ); ?>" />
-						<p class="description"><?php esc_html_e( 'Replies to the report go here. Leave blank to use the site’s default.', 'link-in-bio-report' ); ?></p></td>
+						<td><input name="link_in_bio_report_reply_to" id="link_in_bio_report_reply_to" type="email" class="regular-text" value="<?php echo esc_attr( $s['reply_to'] ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>" />
+						<p class="description"><?php esc_html_e( 'Replies to the report go here. Leave blank to use the site’s admin email.', 'link-in-bio-report' ); ?></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="link_in_bio_report_footer_text"><?php esc_html_e( 'Footer line', 'link-in-bio-report' ); ?></label></th>
