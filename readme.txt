@@ -58,7 +58,7 @@ Two years, then it's deleted. Deactivating the plugin keeps the data; deleting t
 
 = Can I track a /go/ link that isn't on a links page? =
 
-Yes. Add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page.
+Yes. Open **Advanced** and add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page.
 
 = Does it work with my consent plugin? =
 
@@ -93,6 +93,8 @@ No. Everything is stored in a table in your own WordPress database, and the repo
 
 The plugin sets no cookies and uses no outside services. For each visit or tap it stores the time, the page or link, and a 16-character visitor key: a salted one-way hash of the IP address and user agent that can't be turned back into either. IP addresses are never stored. A short-lived counter keyed by a hash of the IP address limits visits counted from one address to 30 an hour.
 
+The plugin adds suggested text to **Settings → Privacy → Policy Guide** for your privacy policy.
+
 == Screenshots ==
 
 1. The weekly report email: visitors, taps and each link’s clicks.
@@ -107,6 +109,10 @@ The plugin sets no cookies and uses no outside services. For each visit or tap i
 * Links pages can be shown on their own, without the theme's header, footer and page title (on for new installs; sites updating keep their pages as they are).
 * The links pages come first on the settings screen, and the starter page uses the site's name.
 * No report is sent until a links page is published.
+* The Tracked links list fills in when a links page is published or saved, without waiting for a visit.
+* Suggested privacy policy text in Settings → Privacy → Policy Guide.
+* The cookie banner setting shows only when GDPR Cookie Compliance (or a consent plugin added with the filter) is active.
+* Extra links moved into a closed "Advanced" section.
 * Security: the visit counter's rate limit uses only the server's connection address (REMOTE_ADDR), not proxy headers that a visitor can fake. New `link_in_bio_report_client_ip` filter for sites behind a proxy that doesn't pass on the real address.
 
 = 2.2.0 =

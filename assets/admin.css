@@ -224,3 +224,8 @@
 	color: #996800;
 	margin-right: 8px;
 }
+
+/* Advanced (Extra links), closed by default. */
+.lbr-advanced { margin: 8px 0 16px; }
+.lbr-advanced > summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 6px 0; }
+.lbr-advanced[open] > summary { margin-bottom: 0; }

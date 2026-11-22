@@ -114,6 +114,8 @@ class Link_In_Bio_Report {
 		add_action( 'admin_enqueue_scripts', array( $this, 'admin_assets' ) );
 		add_action( 'admin_notices', array( $this, 'activation_notice' ) );
 		add_action( 'admin_post_link_in_bio_report_create_page', array( $this, 'create_starter_page' ) );
+		add_action( 'admin_init', array( $this, 'privacy_policy_content' ) );
+		add_action( 'wp_after_insert_post', array( $this, 'scan_on_save' ), 10, 2 );
 
 		// Starter links page layout, offered when a new page is created in the block editor.
 		add_action( 'init', array( $this, 'register_pattern' ) );
@@ -724,6 +726,65 @@ class Link_In_Bio_Report {
 	}
 
 	/**
+	 * When a published links page is saved, finds its links right away, so the Tracked
+	 * links table is filled before anyone views the page.
+	 *
+	 * @param int     $post_id Post ID.
+	 * @param WP_Post $post    Post.
+	 */
+	public function scan_on_save( $post_id, $post ) {
+		if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status || wp_is_post_revision( $post_id ) ) {
+			return;
+		}
+		if ( in_array( (int) $post_id, $this->page_ids(), true ) ) {
+			$this->scan_page( (int) $post_id );
+		}
+	}
+
+	/**
+	 * Renders a published links page's content and stores the links on it.
+	 *
+	 * @param int $page_id Page ID.
+	 */
+	private function scan_page( $page_id ) {
+		$s    = $this->get_settings();
+		$page = get_post( $page_id );
+		if ( empty( $s['auto_track'] ) || ! $page || 'publish' !== $page->post_status ) {
+			return;
+		}
+
+		global $post;
+		$previous = $post;
+		$post     = $page; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restored below; shortcodes and blocks read it while rendering.
+		setup_postdata( $page );
+		try {
+			$html = (string) apply_filters( 'the_content', $page->post_content ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core hook.
+		} catch ( Throwable $e ) {
+			$html = '';
+		}
+		$post = $previous; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Putting it back.
+		if ( $previous instanceof WP_Post ) {
+			setup_postdata( $previous );
+		}
+
+		$found = array();
+		$this->process_html( $html, $found, $this->slug_prefix( $page_id ) );
+		$this->remember_auto_links( $found, false, $page_id );
+	}
+
+	/** Suggested text for the site's privacy policy (Settings → Privacy → Policy Guide). */
+	public function privacy_policy_content() {
+		if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
+			return;
+		}
+		$text = '<p class="privacy-policy-tutorial">' . esc_html__( 'Link in Bio Report counts visits to the links pages and taps on their links. It sets no cookies and sends nothing to outside services.', 'link-in-bio-report' ) . '</p>'
+			. '<p><strong class="privacy-policy-tutorial">' . esc_html__( 'Suggested text:', 'link-in-bio-report' ) . ' </strong>'
+			. esc_html__( 'When you visit our links page or tap a link on it, we record the page or link and the time, with an anonymous visitor code. The code is a one-way, salted hash of your IP address and browser details, so it can’t be turned back into either; your IP address itself is never stored. This lets us count how many different people visited without using cookies. These records stay on our website, are used only for our own visit and tap counts, and are deleted after two years.', 'link-in-bio-report' )
+			. '</p>';
+		wp_add_privacy_policy_content( 'Link in Bio Report', wp_kses_post( $text ) );
+	}
+
+	/**
 	 * Whether a URL is already one of this site's /go/ links.
 	 *
 	 * @param string $url URL.
@@ -799,6 +860,22 @@ class Link_In_Bio_Report {
 				call_user_func( $handler, $page_id );
 			}
 		}
+	}
+
+	/**
+	 * Whether a consent plugin the cookie banner setting works with is active:
+	 * GDPR Cookie Compliance, or one added with the `link_in_bio_report_consent_handlers` filter.
+	 *
+	 * @return bool
+	 */
+	private function has_consent_plugin() {
+		if ( defined( 'MOOVE_GDPR_VERSION' ) || function_exists( 'gdpr_cookie_is_accepted' ) ) {
+			return true;
+		}
+		if ( ! function_exists( 'is_plugin_active' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		return is_plugin_active( 'gdpr-cookie-compliance/gdpr-cookie-compliance.php' ) || has_filter( 'link_in_bio_report_consent_handlers' );
 	}
 
 	/** GDPR Cookie Compliance (Moove): no banner, settings popup or script. */
@@ -1407,6 +1484,9 @@ class Link_In_Bio_Report {
 			'links_raw'          => isset( $_POST['link_in_bio_report_links_raw'] ) ? sanitize_textarea_field( wp_unslash( $_POST['link_in_bio_report_links_raw'] ) ) : '',
 		);
 		update_option( self::OPTION, $settings );
+		foreach ( $ids as $id ) {
+			$this->scan_page( $id ); // Fills Tracked links for pages just added.
+		}
 
 		// The /go/ rule never changes, but flushing keeps it in place after a permalink reset.
 		$this->add_rewrite();
@@ -1542,8 +1622,12 @@ class Link_In_Bio_Report {
 						<th scope="row"><?php esc_html_e( 'On the links pages', 'link-in-bio-report' ); ?></th>
 						<td>
 							<label><input name="link_in_bio_report_auto_track" type="checkbox" value="1" <?php checked( ! empty( $s['auto_track'] ) ); ?> /> <?php esc_html_e( 'Count taps on every link on the page (you keep the real addresses on the page; the plugin swaps in its own /go/ addresses when the page is shown)', 'link-in-bio-report' ); ?></label><br />
-							<label><input name="link_in_bio_report_own_page" type="checkbox" value="1" <?php checked( ! empty( $s['own_page'] ) ); ?> /> <?php esc_html_e( 'Show the links pages on their own, without the site’s header, footer and page title', 'link-in-bio-report' ); ?></label><br />
-							<label><input name="link_in_bio_report_hide_cookie_banner" type="checkbox" value="1" <?php checked( ! empty( $s['hide_cookie_banner'] ) ); ?> /> <?php esc_html_e( 'Hide the cookie banner (GDPR Cookie Compliance; other consent plugins can be added with a filter)', 'link-in-bio-report' ); ?></label>
+							<label><input name="link_in_bio_report_own_page" type="checkbox" value="1" <?php checked( ! empty( $s['own_page'] ) ); ?> /> <?php esc_html_e( 'Show the links pages on their own, without the site’s header, footer and page title', 'link-in-bio-report' ); ?></label>
+							<?php if ( $this->has_consent_plugin() ) : ?>
+								<br /><label><input name="link_in_bio_report_hide_cookie_banner" type="checkbox" value="1" <?php checked( ! empty( $s['hide_cookie_banner'] ) ); ?> /> <?php esc_html_e( 'Hide the cookie banner (the pages set no cookies, so visitors aren’t asked)', 'link-in-bio-report' ); ?></label>
+							<?php elseif ( ! empty( $s['hide_cookie_banner'] ) ) : ?>
+								<input name="link_in_bio_report_hide_cookie_banner" type="hidden" value="1" />
+							<?php endif; ?>
 						</td>
 					</tr>
 					<tr>
@@ -1553,7 +1637,7 @@ class Link_In_Bio_Report {
 						$manual = $this->parse_manual_links( $s );
 						$auto   = array_diff_key( $this->parse_links( true ), $manual );
 						if ( empty( $auto ) ) {
-							echo '<p class="description">' . esc_html__( 'None yet. The buttons on your links pages show up here once a page has been viewed (a preview counts).', 'link-in-bio-report' ) . '</p>';
+							echo '<p class="description">' . esc_html__( 'None yet. The buttons on your links pages show up here once a page is published.', 'link-in-bio-report' ) . '</p>';
 						} else {
 							$stored = get_option( self::AUTO_OPTION, array() );
 							$pages  = $this->page_ids();
@@ -1569,6 +1653,10 @@ class Link_In_Bio_Report {
 						?>
 						</td>
 					</tr>
+				</table>
+				<details class="lbr-advanced"<?php echo '' !== trim( (string) $s['links_raw'] ) ? ' open' : ''; ?>>
+					<summary><?php esc_html_e( 'Advanced', 'link-in-bio-report' ); ?></summary>
+					<table class="form-table" role="presentation">
 					<tr>
 						<th scope="row"><label for="link_in_bio_report_links_raw"><?php esc_html_e( 'Extra links (optional)', 'link-in-bio-report' ); ?></label></th>
 						<td>
@@ -1584,7 +1672,8 @@ class Link_In_Bio_Report {
 							</p>
 						</td>
 					</tr>
-				</table>
+					</table>
+				</details>
 				<h2 class="title"><?php esc_html_e( 'Report email', 'link-in-bio-report' ); ?></h2>
 				<table class="form-table" role="presentation">
 					<tr>
