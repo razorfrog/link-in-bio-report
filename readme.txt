@@ -4,7 +4,7 @@ Tags: link in bio, click tracking, link tracking, analytics, email report
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 2.2.1
+Stable tag: 2.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -102,6 +102,9 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 3. A links page made from the starter layout.
 
 == Changelog ==
+
+= 2.2.2 =
+* The report leaves out links with no clicks and says how many there were ("3 more links had no clicks.").
 
 = 2.2.1 =
 * Send report to and Reply-To are blank on new installs: the report and its replies go to the site's admin email. Sites updating keep their addresses.

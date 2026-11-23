@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Link in Bio Report
  * Description:       Counts taps on your link-in-bio pages without cookies and emails you a weekly or monthly report, with a section for each page. Works with any theme or page builder.
- * Version:           2.2.1
+ * Version:           2.2.2
  * Requires at least: 6.2
  * Requires PHP:      7.2
  * Author:            Razorfrog Web Design
@@ -32,7 +32,7 @@ class Link_In_Bio_Report {
 
 	const OPTION     = 'link_in_bio_report_settings';
 	const CRON_HOOK  = 'link_in_bio_report_send_report';
-	const VERSION    = '2.2.1';
+	const VERSION    = '2.2.2';
 	const DB_VERSION = '2';
 
 	/** Rows older than this are deleted when a report runs. */
@@ -1087,7 +1087,7 @@ class Link_In_Bio_Report {
 			)
 		);
 
-		// Every current link shows, even at 0 clicks.
+		// Every current link is counted, even at 0 clicks, so the email can say how many had none.
 		foreach ( $current as $slug => $link ) {
 			$p = $page_of( $slug );
 			if ( 'other' !== $p ) {
@@ -1123,7 +1123,12 @@ class Link_In_Bio_Report {
 				continue;
 			}
 			$rows = array();
+			$idle = 0;
 			foreach ( $sec['counts'] as $slug => $c ) {
+				if ( 0 === $c ) {
+					++$idle; // Links with no clicks are left out of the table and counted in a line below it.
+					continue;
+				}
 				$rows[] = array(
 					'label'  => isset( $all_links[ $slug ] ) ? $all_links[ $slug ]['label'] : $slug,
 					'clicks' => $c,
@@ -1144,6 +1149,7 @@ class Link_In_Bio_Report {
 				'clickers' => count( $sec['clickers'] ),
 				'clicks'   => array_sum( $sec['counts'] ),
 				'rows'     => $rows,
+				'idle'     => $idle,
 			);
 		}
 
@@ -1306,11 +1312,26 @@ class Link_In_Bio_Report {
 							<td style="<?php echo esc_attr( $row_td ); ?>text-align:right;font-variant-numeric:tabular-nums;"><?php echo esc_html( number_format_i18n( $row['clicks'] ) ); ?></td>
 						</tr>
 					<?php endforeach; ?>
-					<?php if ( ! $sec['rows'] ) : ?>
+					<?php if ( ! $sec['rows'] && ! $sec['idle'] ) : ?>
 						<tr><td colspan="2" style="<?php echo esc_attr( $row_td ); ?>color:#7b8794;"><?php esc_html_e( 'No links found on this page yet.', 'link-in-bio-report' ); ?></td></tr>
+					<?php elseif ( ! $sec['rows'] ) : ?>
+						<tr><td colspan="2" style="<?php echo esc_attr( $row_td ); ?>color:#7b8794;"><?php esc_html_e( 'No link clicks on this page.', 'link-in-bio-report' ); ?></td></tr>
 					<?php endif; ?>
 					</tbody>
 				</table>
+				<?php if ( $sec['rows'] && $sec['idle'] ) : ?>
+					<p style="margin:8px 0 0;color:#7b8794;font-size:13px;">
+						<?php
+						echo esc_html(
+							sprintf(
+								/* translators: %s: number of links with no clicks. */
+								_n( '%s more link had no clicks.', '%s more links had no clicks.', $sec['idle'], 'link-in-bio-report' ),
+								number_format_i18n( $sec['idle'] )
+							)
+						);
+						?>
+					</p>
+				<?php endif; ?>
 
 				<?php if ( $block ) : ?>
 						</td>
