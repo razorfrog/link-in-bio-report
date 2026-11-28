@@ -105,6 +105,7 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 
 = 2.2.2 =
 * The report leaves out links with no clicks and says how many there were ("3 more links had no clicks.").
+* The plugin's page in Plugins links to its page on razorfrog.com.
 
 = 2.2.1 =
 * Send report to and Reply-To are blank on new installs: the report and its replies go to the site's admin email. Sites updating keep their addresses.

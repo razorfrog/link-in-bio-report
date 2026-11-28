@@ -1,6 +1,7 @@
 <?php
 /**
  * Plugin Name:       Link in Bio Report
+ * Plugin URI:        https://razorfrog.com/link-in-bio-report/
  * Description:       Counts taps on your link-in-bio pages without cookies and emails you a weekly or monthly report, with a section for each page. Works with any theme or page builder.
  * Version:           2.2.2
  * Requires at least: 6.2
