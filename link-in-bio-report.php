@@ -3,7 +3,7 @@
  * Plugin Name:       Link in Bio Report
  * Plugin URI:        https://razorfrog.com/link-in-bio-report/
  * Description:       Counts taps on your link-in-bio pages without cookies and emails you a weekly or monthly report, with a section for each page. Works with any theme or page builder.
- * Version:           2.2.2
+ * Version:           2.3.0
  * Requires at least: 6.2
  * Requires PHP:      7.2
  * Author:            Razorfrog Web Design
@@ -33,8 +33,8 @@ class Link_In_Bio_Report {
 
 	const OPTION     = 'link_in_bio_report_settings';
 	const CRON_HOOK  = 'link_in_bio_report_send_report';
-	const VERSION    = '2.2.2';
-	const DB_VERSION = '2';
+	const VERSION    = '2.3.0';
+	const DB_VERSION = '3'; // 3 added the source column.
 
 	/** Rows older than this are deleted when a report runs. */
 	const RETENTION_DAYS = 730;
@@ -51,6 +51,36 @@ class Link_In_Bio_Report {
 	 * show_footer with footer_text; 6 added own_page.
 	 */
 	const SETTINGS_VERSION = '6';
+
+	/**
+	 * Where a visit came from, for the source breakdown: hosts in a referrer, and the short names
+	 * people put in a bio address (/links/?from=ig), mapped to one key each.
+	 */
+	const SOURCE_HOSTS = array(
+		'instagram' => array( 'instagram.com', 'ig.me' ),
+		'tiktok'    => array( 'tiktok.com' ),
+		'facebook'  => array( 'facebook.com', 'fb.com', 'fb.me', 'messenger.com' ),
+		'threads'   => array( 'threads.net', 'threads.com' ),
+		'x'         => array( 'x.com', 'twitter.com', 't.co' ),
+		'linkedin'  => array( 'linkedin.com', 'lnkd.in' ),
+		'youtube'   => array( 'youtube.com', 'youtu.be' ),
+		'pinterest' => array( 'pinterest.com', 'pin.it' ),
+		'snapchat'  => array( 'snapchat.com' ),
+		'google'    => array( 'google.com' ),
+	);
+
+	/** Short names for the same sources. */
+	const SOURCE_ALIASES = array(
+		'ig'        => 'instagram',
+		'insta'     => 'instagram',
+		'tt'        => 'tiktok',
+		'fb'        => 'facebook',
+		'twitter'   => 'x',
+		'yt'        => 'youtube',
+		'li'        => 'linkedin',
+		'pin'       => 'pinterest',
+		'snap'      => 'snapchat',
+	);
 
 	/** Auto-found links that left the page drop out of the report after this many days (unless clicked). */
 	const AUTO_FORGET_DAYS = 30;
@@ -78,6 +108,13 @@ class Link_In_Bio_Report {
 	 * @var array|null
 	 */
 	private $notice = null;
+
+	/**
+	 * Why the last report email failed, from WordPress's wp_mail_failed hook ('' if it didn't say).
+	 *
+	 * @var string
+	 */
+	private $mail_error = '';
 
 	/** Hooks everything up. */
 	public function __construct() {
@@ -117,6 +154,8 @@ class Link_In_Bio_Report {
 		add_action( 'admin_post_link_in_bio_report_create_page', array( $this, 'create_starter_page' ) );
 		add_action( 'admin_init', array( $this, 'privacy_policy_content' ) );
 		add_action( 'wp_after_insert_post', array( $this, 'scan_on_save' ), 10, 2 );
+		add_action( 'enqueue_block_editor_assets', array( $this, 'editor_notice' ) );
+		add_action( 'admin_notices', array( $this, 'classic_editor_notice' ) );
 
 		// Starter links page layout, offered when a new page is created in the block editor.
 		add_action( 'init', array( $this, 'register_pattern' ) );
@@ -264,6 +303,7 @@ class Link_In_Bio_Report {
 			event_type VARCHAR(10) NOT NULL DEFAULT 'click',
 			slug VARCHAR(191) NOT NULL DEFAULT '',
 			visitor CHAR(16) NOT NULL DEFAULT '',
+			source VARCHAR(20) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL,
 			PRIMARY KEY (id),
 			KEY type_time (event_type, created_at),
@@ -330,7 +370,7 @@ class Link_In_Bio_Report {
 		// Only count taps that came from our own site (the links page). Crawlers
 		// and link scanners that fetch /go/ URLs directly send no Referer.
 		if ( ! $this->is_bot() && $this->is_from_site() && ! current_user_can( 'edit_posts' ) ) {
-			$this->log( 'click', $slug, MINUTE_IN_SECONDS );
+			$this->log( 'click', $slug, MINUTE_IN_SECONDS, $this->click_source() );
 		}
 
 		// These are outbound links, so the destination is usually another site.
@@ -372,7 +412,7 @@ class Link_In_Bio_Report {
 				$page_id = $ids ? $ids[0] : 0;
 			}
 			// A refresh or back-button return within 30 min counts as one visit.
-			$this->log( 'view', $this->view_slug( $page_id ), 30 * MINUTE_IN_SECONDS );
+			$this->log( 'view', $this->view_slug( $page_id ), 30 * MINUTE_IN_SECONDS, $this->normalize_source( (string) $request->get_param( 'from' ), (string) $request->get_param( 'ref' ) ) );
 		}
 		return new WP_REST_Response( array( 'ok' => true ), 200 );
 	}
@@ -384,7 +424,14 @@ class Link_In_Bio_Report {
 			return; // Only real visitors to a published links page.
 		}
 		$url = add_query_arg( 'page', $page_id, rest_url( 'link-in-bio-report/v1/view' ) );
-		$js  = '(function(){var u=' . wp_json_encode( esc_url_raw( $url ) ) . ';'
+		// Where the visit came from: the bio address's ?from= (or a utm_source the app added), else
+		// the referring site. It goes with the visit, and onto the page's /go/ links so taps carry it too.
+		$js = '(function(){var u=' . wp_json_encode( esc_url_raw( $url ) ) . ',q,f="",r="";'
+			. "try{q=new URLSearchParams(location.search);f=(q.get('from')||q.get('utm_source')||'').slice(0,40);}catch(e){}"
+			. "try{if(document.referrer){r=new URL(document.referrer).hostname;if(r===location.hostname){r='';}}}catch(e){}"
+			. "u+='&from='+encodeURIComponent(f)+'&ref='+encodeURIComponent(r);"
+			. "var s=f||r;if(s){document.querySelectorAll('a[href*=\"/go/\"]').forEach(function(a){try{var l=new URL(a.href);"
+			. "if(l.hostname===location.hostname&&l.pathname.indexOf('/go/')===0){l.searchParams.set('from',s);a.href=l.toString();}}catch(e){}});}"
 			. 'try{if(navigator.sendBeacon){navigator.sendBeacon(u);}'
 			. "else{fetch(u,{method:'POST',keepalive:true,credentials:'same-origin'});}}catch(e){}})();";
 		// The data attributes keep caching and optimization plugins from delaying or merging it.
@@ -408,8 +455,9 @@ class Link_In_Bio_Report {
 	 * @param string $type   'click' or 'view'.
 	 * @param string $slug   Link slug, or the page path for a view.
 	 * @param int    $dedupe Seconds.
+	 * @param string $source Where the visit came from (see normalize_source()), or ''.
 	 */
-	private function log( $type, $slug, $dedupe = 0 ) {
+	private function log( $type, $slug, $dedupe = 0, $source = '' ) {
 		global $wpdb;
 		$visitor = $this->visitor_id();
 
@@ -437,9 +485,10 @@ class Link_In_Bio_Report {
 				'event_type' => $type,
 				'slug'       => $slug,
 				'visitor'    => $visitor,
+				'source'     => substr( (string) $source, 0, 20 ),
 				'created_at' => current_time( 'mysql' ),
 			),
-			array( '%s', '%s', '%s', '%s' )
+			array( '%s', '%s', '%s', '%s', '%s' )
 		);
 	}
 
@@ -464,6 +513,104 @@ class Link_In_Bio_Report {
 		 */
 		$filtered = apply_filters( 'link_in_bio_report_client_ip', $ip );
 		return is_string( $filtered ) && filter_var( $filtered, FILTER_VALIDATE_IP ) ? $filtered : $ip;
+	}
+
+	/**
+	 * Turns a bio address's ?from= value (or utm_source) and a referring host into one source key:
+	 * "instagram", "tiktok" and so on, "web" for any other site, or "" when there's no sign of one.
+	 *
+	 * @param string $from     The from= or utm_source value.
+	 * @param string $referrer The referring host (or URL).
+	 * @return string
+	 */
+	public function normalize_source( $from, $referrer = '' ) {
+		$from = strtolower( trim( sanitize_text_field( $from ) ) );
+		if ( '' !== $from ) {
+			if ( false !== strpos( $from, '.' ) ) {
+				$from = $this->source_for_host( $from ); // Someone put a domain in from=.
+			} else {
+				$from = substr( sanitize_key( $from ), 0, 20 );
+				$from = isset( self::SOURCE_ALIASES[ $from ] ) ? self::SOURCE_ALIASES[ $from ] : $from;
+			}
+			if ( '' !== $from ) {
+				return $from;
+			}
+		}
+		$referrer = strtolower( trim( sanitize_text_field( $referrer ) ) );
+		if ( '' === $referrer ) {
+			return '';
+		}
+		$host = false !== strpos( $referrer, '/' ) ? (string) wp_parse_url( $referrer, PHP_URL_HOST ) : $referrer;
+		if ( '' === $host || $this->same_host( 'https://' . $host . '/' ) ) {
+			return '';
+		}
+		$known = $this->source_for_host( $host );
+		return '' !== $known ? $known : 'web';
+	}
+
+	/**
+	 * The source key for a host (l.instagram.com is "instagram"), or "" when it isn't a known one.
+	 *
+	 * @param string $host Host name.
+	 * @return string
+	 */
+	private function source_for_host( $host ) {
+		$host = preg_replace( '/^www\./', '', strtolower( (string) $host ) );
+		foreach ( self::SOURCE_HOSTS as $key => $domains ) {
+			foreach ( $domains as $domain ) {
+				if ( $host === $domain || substr( $host, -strlen( '.' . $domain ) ) === '.' . $domain ) {
+					return $key;
+				}
+			}
+		}
+		// Google search on country domains (google.de, google.co.uk).
+		return preg_match( '/(^|\.)google\.[a-z.]+$/', $host ) ? 'google' : '';
+	}
+
+	/**
+	 * Where a tap on a /go/ link came from: the from= the beacon added to the link, or else the
+	 * from= or utm_source on the links page address it was tapped on (the Referer).
+	 *
+	 * @return string
+	 */
+	private function click_source() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A public redirect link; the value is only matched to a known key.
+		$from = isset( $_GET['from'] ) ? sanitize_text_field( wp_unslash( $_GET['from'] ) ) : '';
+		if ( '' === $from ) {
+			$query = (string) wp_parse_url( (string) wp_get_raw_referer(), PHP_URL_QUERY );
+			parse_str( $query, $args );
+			foreach ( array( 'from', 'utm_source' ) as $key ) {
+				if ( ! empty( $args[ $key ] ) && is_string( $args[ $key ] ) ) {
+					$from = $args[ $key ];
+					break;
+				}
+			}
+		}
+		return $this->normalize_source( $from );
+	}
+
+	/**
+	 * A source key's name for the report: "Instagram", "TikTok", "Other websites".
+	 *
+	 * @param string $key Source key.
+	 * @return string
+	 */
+	private function source_label( $key ) {
+		$names = array(
+			''          => __( 'Direct or unknown', 'link-in-bio-report' ),
+			'web'       => __( 'Other websites', 'link-in-bio-report' ),
+			'instagram' => 'Instagram',
+			'tiktok'    => 'TikTok',
+			'facebook'  => 'Facebook',
+			'threads'   => 'Threads',
+			'x'         => 'X',
+			'linkedin'  => 'LinkedIn',
+			'youtube'   => 'YouTube',
+			'pinterest' => 'Pinterest',
+			'snapchat'  => 'Snapchat',
+			'google'    => 'Google',
+		);
+		return isset( $names[ $key ] ) ? $names[ $key ] : ucwords( str_replace( array( '-', '_' ), ' ', $key ) );
 	}
 
 	/**
@@ -656,8 +803,11 @@ class Link_In_Bio_Report {
 				}
 
 				$label = $this->clean_text( $m[4] );
-				if ( '' === $label && preg_match( '#\baria-label\s*=\s*(["\'])(.*?)\1#is', $attrs, $am ) ) {
-					$label = $this->clean_text( $am[2] );
+				// No text (an icon or image): its aria-label, then its title, then the image's alt text.
+				foreach ( array( array( $attrs, 'aria-label' ), array( $attrs, 'title' ), array( $m[4], 'alt' ) ) as $try ) {
+					if ( '' === $label && preg_match( '#\b' . $try[1] . '\s*=\s*(["\'])(.*?)\1#is', $try[0], $am ) ) {
+						$label = $this->clean_text( $am[2] );
+					}
 				}
 				if ( '' === $label ) {
 					$label = (string) wp_parse_url( $url, PHP_URL_HOST );
@@ -754,6 +904,7 @@ class Link_In_Bio_Report {
 			return;
 		}
 
+		$this->load_builder_shortcodes();
 		global $post;
 		$previous = $post;
 		$post     = $page; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restored below; shortcodes and blocks read it while rendering.
@@ -773,6 +924,26 @@ class Link_In_Bio_Report {
 		$this->remember_auto_links( $found, false, $page_id );
 	}
 
+	/**
+	 * Page builders that only register their shortcodes on the front end (WPBakery, Divi) are loaded
+	 * here, so a links page saved from the editor is scanned the same way it's shown to visitors.
+	 */
+	private function load_builder_shortcodes() {
+		if ( class_exists( 'WPBMap' ) && method_exists( 'WPBMap', 'addAllMappedShortcodes' ) && ! shortcode_exists( 'vc_row' ) ) {
+			WPBMap::addAllMappedShortcodes();
+		}
+		if ( function_exists( 'et_builder_add_main_elements' ) && function_exists( 'et_builder_should_load_framework' ) && ! did_action( 'et_builder_ready' ) && et_builder_should_load_framework() ) {
+			if ( function_exists( 'et_builder_init_global_settings' ) ) {
+				et_builder_init_global_settings();
+			}
+			et_builder_add_main_elements();
+		}
+		/**
+		 * Fires before a links page is rendered to find its links, for loading other builders' shortcodes.
+		 */
+		do_action( 'link_in_bio_report_before_scan' );
+	}
+
 	/** Suggested text for the site's privacy policy (Settings → Privacy → Policy Guide). */
 	public function privacy_policy_content() {
 		if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
@@ -780,9 +951,29 @@ class Link_In_Bio_Report {
 		}
 		$text = '<p class="privacy-policy-tutorial">' . esc_html__( 'Link in Bio Report counts visits to the links pages and taps on their links. It sets no cookies and sends nothing to outside services.', 'link-in-bio-report' ) . '</p>'
 			. '<p><strong class="privacy-policy-tutorial">' . esc_html__( 'Suggested text:', 'link-in-bio-report' ) . ' </strong>'
-			. esc_html__( 'When you visit our links page or tap a link on it, we record the page or link and the time, with an anonymous visitor code. The code is a one-way, salted hash of your IP address and browser details, so it can’t be turned back into either; your IP address itself is never stored. This lets us count how many different people visited without using cookies. These records stay on our website, are used only for our own visit and tap counts, and are deleted after two years.', 'link-in-bio-report' )
+			. esc_html__( 'When you visit our links page or tap a link on it, we record the page or link, the time and, when known, the app or website you came from (such as Instagram), with an anonymous visitor code. The code is a one-way, salted hash of your IP address and browser details, so it can’t be turned back into either; your IP address itself is never stored. This lets us count how many different people visited without using cookies. These records stay on our website, are used only for our own visit and tap counts, and are deleted after two years.', 'link-in-bio-report' )
 			. '</p>';
 		wp_add_privacy_policy_content( 'Link in Bio Report', wp_kses_post( $text ) );
+	}
+
+	/**
+	 * How many buttons or links on a page still point at "#", as each editor saves them. A block
+	 * button has "#" in its settings ("url":"#") and its HTML (href="#"), so the larger of those two
+	 * counts is the number of buttons; WPBakery, Divi and Elementor keep links in their own formats.
+	 *
+	 * @param int $page_id Page ID.
+	 * @return int
+	 */
+	private function placeholder_count( $page_id ) {
+		$content = (string) get_post_field( 'post_content', $page_id );
+		$count   = max( (int) preg_match_all( '/href="#"/', $content ), (int) preg_match_all( '/"url":"#"/', $content ) );
+		$count  += (int) preg_match_all( '/\blink="url:%23\|/', $content ); // WPBakery.
+		$count  += (int) preg_match_all( '/\b(?:button_url|url|link_option_url)="#"/', $content ); // Divi.
+		$elementor = get_post_meta( $page_id, '_elementor_data', true );
+		if ( is_string( $elementor ) && '' !== $elementor ) {
+			$count += (int) preg_match_all( '/"url":"#"/', $elementor );
+		}
+		return $count;
 	}
 
 	/**
@@ -999,33 +1190,27 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * Builds and sends the report email. Also used by the "send test" button.
+	 * The numbers for a report period, one section per links page (plus "Other links" when
+	 * links outside the pages were tapped). Used by the email and the settings screen.
 	 *
-	 * @param bool $is_test When true, the subject starts with [TEST].
-	 * @return bool wp_mail result.
+	 * @param string $start Site-time 'Y-m-d H:i:s'.
+	 * @param string $end   Site-time 'Y-m-d H:i:s' (not included).
+	 * @return array sections, totals (visitors, clicks, pages).
 	 */
-	public function send_report( $is_test = false ) {
+	private function report_data( $start, $end ) {
 		global $wpdb;
-		$this->purge_old_rows();
-
-		$settings   = $this->get_settings();
-		$recipients = array_filter( array_map( 'trim', explode( ',', $this->recipient( $settings ) ) ) );
-		if ( empty( $recipients ) ) {
-			return false;
-		}
-
 		// Rows logged before v1.4 have no visitor key and include prefetches and
 		// crawler hits, so they're left out (visitor <> '').
-		$window = $this->report_window();
+		$settings = $this->get_settings();
 
 		// Clicks per slug and the visitors behind them.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- The plugin's own table, read once per report.
 		$click_rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT slug, visitor FROM %i WHERE event_type = 'click' AND visitor <> '' AND created_at >= %s AND created_at < %s",
+				"SELECT slug, visitor, source FROM %i WHERE event_type = 'click' AND visitor <> '' AND created_at >= %s AND created_at < %s",
 				$this->table,
-				$window['start'],
-				$window['end']
+				$start,
+				$end
 			),
 			ARRAY_A
 		);
@@ -1033,10 +1218,10 @@ class Link_In_Bio_Report {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- The plugin's own table, read once per report.
 		$view_rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT slug, visitor FROM %i WHERE event_type = 'view' AND visitor <> '' AND created_at >= %s AND created_at < %s",
+				"SELECT slug, visitor, source FROM %i WHERE event_type = 'view' AND visitor <> '' AND created_at >= %s AND created_at < %s",
 				$this->table,
-				$window['start'],
-				$window['end']
+				$start,
+				$end
 			),
 			ARRAY_A
 		);
@@ -1067,6 +1252,7 @@ class Link_In_Bio_Report {
 			'clickers' => array(),
 			'views'    => 0,
 			'visitors' => array(),
+			'sources'  => array(), // Source => visitors (set), clicks.
 		);
 		$sections = array();
 		foreach ( $ids ? $ids : array( 0 ) as $id ) {
@@ -1099,6 +1285,14 @@ class Link_In_Bio_Report {
 			$p = $page_of( $r['slug'] );
 			$sections[ $p ]['counts'][ $r['slug'] ]      = ( isset( $sections[ $p ]['counts'][ $r['slug'] ] ) ? $sections[ $p ]['counts'][ $r['slug'] ] : 0 ) + 1;
 			$sections[ $p ]['clickers'][ $r['visitor'] ] = true;
+			$src = (string) $r['source'];
+			if ( ! isset( $sections[ $p ]['sources'][ $src ] ) ) {
+				$sections[ $p ]['sources'][ $src ] = array(
+					'visitors' => array(),
+					'clicks'   => 0,
+				);
+			}
+			++$sections[ $p ]['sources'][ $src ]['clicks'];
 		}
 		$by_view_slug = array();
 		foreach ( $sections as $key => $sec ) {
@@ -1115,6 +1309,14 @@ class Link_In_Bio_Report {
 			++$sections[ $key ]['views'];
 			$sections[ $key ]['visitors'][ $r['visitor'] ] = true;
 			$all_visitors[ $r['visitor'] ]                 = true;
+			$src = (string) $r['source'];
+			if ( ! isset( $sections[ $key ]['sources'][ $src ] ) ) {
+				$sections[ $key ]['sources'][ $src ] = array(
+					'visitors' => array(),
+					'clicks'   => 0,
+				);
+			}
+			$sections[ $key ]['sources'][ $src ]['visitors'][ $r['visitor'] ] = true;
 		}
 
 		// Shape each section for the email.
@@ -1141,6 +1343,29 @@ class Link_In_Bio_Report {
 					return $b['clicks'] - $a['clicks'];
 				}
 			);
+			// Sources, most visitors first. Only worth showing when at least one visit had a source.
+			$sources = array();
+			foreach ( $sec['sources'] as $src => $info ) {
+				$sources[] = array(
+					'key'      => (string) $src,
+					'label'    => $this->source_label( (string) $src ),
+					'visitors' => count( $info['visitors'] ),
+					'clicks'   => $info['clicks'],
+				);
+			}
+			usort(
+				$sources,
+				function ( $a, $b ) {
+					if ( '' === $a['key'] || '' === $b['key'] ) {
+						return '' === $a['key'] ? 1 : -1; // "Direct or unknown" last.
+					}
+					$diff = $b['visitors'] - $a['visitors'];
+					return 0 !== $diff ? $diff : $b['clicks'] - $a['clicks'];
+				}
+			);
+			if ( ! array_filter( wp_list_pluck( $sources, 'key' ) ) ) {
+				$sources = array();
+			}
 			$out[] = array(
 				'title'    => $sec['title'],
 				'url'      => $sec['url'],
@@ -1151,8 +1376,39 @@ class Link_In_Bio_Report {
 				'clicks'   => array_sum( $sec['counts'] ),
 				'rows'     => $rows,
 				'idle'     => $idle,
+				'sources'  => $sources,
 			);
 		}
+
+		return array(
+			'sections' => $out,
+			'totals'   => array(
+				'visitors' => count( $all_visitors ),
+				'clicks'   => count( $click_rows ),
+				'pages'    => count( array_filter( wp_list_pluck( $out, 'is_page' ) ) ),
+			),
+		);
+	}
+
+	/**
+	 * Builds and sends the report email. Also used by the "send test" button.
+	 *
+	 * @param bool $is_test When true, the subject starts with [TEST].
+	 * @return bool wp_mail result.
+	 */
+	public function send_report( $is_test = false ) {
+		$this->purge_old_rows();
+
+		$settings   = $this->get_settings();
+		$recipients = array_filter( array_map( 'trim', explode( ',', $this->recipient( $settings ) ) ) );
+		if ( empty( $recipients ) ) {
+			return false;
+		}
+
+		$window = $this->report_window();
+		$data   = $this->report_data( $window['start'], $window['end'] );
+		$out    = $data['sections'];
+		$totals = $data['totals'];
 
 		// Decode entities so the subject line shows a plain apostrophe, not &#039;.
 		$site = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
@@ -1167,12 +1423,6 @@ class Link_In_Bio_Report {
 			$subject = '[' . __( 'TEST', 'link-in-bio-report' ) . '] ' . $subject;
 		}
 
-		$totals = array(
-			'visitors' => count( $all_visitors ),
-			'clicks'   => count( $click_rows ),
-			'pages'    => count( array_filter( wp_list_pluck( $out, 'is_page' ) ) ),
-		);
-
 		$html     = $this->render_email( $site, $window, $out, $totals, $settings['footer_text'] );
 		$headers  = array( 'Content-Type: text/html; charset=UTF-8' );
 		// Blank: replies go to the site's admin email rather than the usual no-reply From address.
@@ -1186,8 +1436,13 @@ class Link_In_Bio_Report {
 		$set_from  = function () use ( $from_name ) {
 			return $from_name;
 		};
+		$catch = function ( $error ) {
+			$this->mail_error = is_wp_error( $error ) ? $error->get_error_message() : '';
+		};
 		add_filter( 'wp_mail_from_name', $set_from, 20 );
+		add_action( 'wp_mail_failed', $catch );
 		$sent = wp_mail( $recipients, $subject, $html, $headers );
+		remove_action( 'wp_mail_failed', $catch );
 		remove_filter( 'wp_mail_from_name', $set_from, 20 );
 		return $sent;
 	}
@@ -1334,6 +1589,27 @@ class Link_In_Bio_Report {
 					</p>
 				<?php endif; ?>
 
+				<?php if ( $sec['sources'] ) : ?>
+					<table style="width:100%;border-collapse:collapse;font-size:13px;margin:14px 0 0;">
+						<thead>
+							<tr>
+								<th style="text-align:left;padding:6px 0;border-bottom:2px solid <?php echo esc_attr( $head_border ); ?>;"><?php esc_html_e( 'Came from', 'link-in-bio-report' ); ?></th>
+								<th style="text-align:right;padding:6px 0;border-bottom:2px solid <?php echo esc_attr( $head_border ); ?>;"><?php esc_html_e( 'People', 'link-in-bio-report' ); ?></th>
+								<th style="text-align:right;padding:6px 0;border-bottom:2px solid <?php echo esc_attr( $head_border ); ?>;"><?php esc_html_e( 'Clicks', 'link-in-bio-report' ); ?></th>
+							</tr>
+						</thead>
+						<tbody>
+						<?php foreach ( $sec['sources'] as $src ) : ?>
+							<tr>
+								<td style="<?php echo esc_attr( $row_td ); ?>padding:6px 0;"><?php echo esc_html( $src['label'] ); ?></td>
+								<td style="<?php echo esc_attr( $row_td ); ?>padding:6px 0;text-align:right;font-variant-numeric:tabular-nums;"><?php echo esc_html( number_format_i18n( $src['visitors'] ) ); ?></td>
+								<td style="<?php echo esc_attr( $row_td ); ?>padding:6px 0;text-align:right;font-variant-numeric:tabular-nums;"><?php echo esc_html( number_format_i18n( $src['clicks'] ) ); ?></td>
+							</tr>
+						<?php endforeach; ?>
+						</tbody>
+					</table>
+				<?php endif; ?>
+
 				<?php if ( $block ) : ?>
 						</td>
 					</tr>
@@ -1389,6 +1665,92 @@ class Link_In_Bio_Report {
 			. "var legacy=function(){try{document.execCommand('copy');done();}catch(x){}};"
 			. "if(navigator.clipboard){navigator.clipboard.writeText(f.value).then(done,legacy);}else{legacy();}});"
 		);
+	}
+
+	/**
+	 * The links page being edited on this screen, or 0.
+	 *
+	 * @return int
+	 */
+	private function edited_links_page() {
+		$post = get_post();
+		return ( $post && 'page' === $post->post_type && in_array( (int) $post->ID, $this->page_ids(), true ) ) ? (int) $post->ID : 0;
+	}
+
+	/**
+	 * The editor notice's text for a links page: that it's counted, and its bio address.
+	 *
+	 * @param int $page_id Page ID.
+	 * @return string Plain text.
+	 */
+	private function editor_notice_text( $page_id ) {
+		if ( 'publish' !== get_post_status( $page_id ) ) {
+			return __( 'This is a links page for Link in Bio Report. Once it’s published, visits and taps on its buttons are counted. Point the buttons at their real addresses.', 'link-in-bio-report' );
+		}
+		return sprintf(
+			/* translators: %s: the page's address. */
+			__( 'This is a links page for Link in Bio Report: visits and taps on its buttons are counted. Its bio address is %s', 'link-in-bio-report' ),
+			get_permalink( $page_id )
+		);
+	}
+
+	/**
+	 * In the block editor, on a links page: a notice that the page is counted, with its bio
+	 * address, and a warning while any button still links to "#".
+	 */
+	public function editor_notice() {
+		$page_id = $this->edited_links_page();
+		if ( ! $page_id || ! current_user_can( 'edit_post', $page_id ) ) {
+			return;
+		}
+		$data = array(
+			'text'     => $this->editor_notice_text( $page_id ),
+			'settings' => current_user_can( 'manage_options' ) ? admin_url( 'options-general.php?page=link-in-bio-report' ) : '',
+			'label'    => __( 'Link in Bio Report settings', 'link-in-bio-report' ),
+			/* translators: %d: number of buttons. */
+			'one'      => __( '%d button or icon on this page still links to “#”. Give it a real address so its taps are counted.', 'link-in-bio-report' ),
+			/* translators: %d: number of buttons. */
+			'many'     => __( '%d buttons or icons on this page still link to “#”. Give them real addresses so their taps are counted.', 'link-in-bio-report' ),
+		);
+		wp_register_script( 'link-in-bio-report-editor', false, array( 'wp-data', 'wp-dom-ready', 'wp-notices', 'wp-editor' ), self::VERSION, true );
+		wp_enqueue_script( 'link-in-bio-report-editor' );
+		wp_add_inline_script(
+			'link-in-bio-report-editor',
+			'(function(d){var n=wp.data.dispatch("core/notices"),last=-1,timer=0;'
+			. 'wp.domReady(function(){n.createNotice("info",d.text,{id:"lbr-links-page",isDismissible:true,'
+			. 'actions:d.settings?[{label:d.label,url:d.settings}]:[]});'
+			. 'var check=function(){var c=wp.data.select("core/editor").getEditedPostContent()||"",'
+			. 'm=function(r){return(c.match(r)||[]).length;},k=Math.max(m(/href="#"/g),m(/"url":"#"/g))+m(/\\blink="url:%23\\|/g)+m(/\\b(?:button_url|url|link_option_url)="#"/g);if(k===last){return;}last=k;'
+			. 'if(k){n.createNotice("warning",(k===1?d.one:d.many).replace("%d",k),{id:"lbr-placeholders",isDismissible:false});}'
+			. 'else{n.removeNotice("lbr-placeholders");}};'
+			. 'check();wp.data.subscribe(function(){clearTimeout(timer);timer=setTimeout(check,800);});});'
+			. '})(' . wp_json_encode( $data ) . ');'
+		);
+	}
+
+	/**
+	 * The same notice on the classic editor screen (and page builders that use it), read from the saved page.
+	 */
+	public function classic_editor_notice() {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || 'post' !== $screen->base || ( method_exists( $screen, 'is_block_editor' ) && $screen->is_block_editor() ) ) {
+			return;
+		}
+		$page_id = $this->edited_links_page();
+		if ( ! $page_id || ! current_user_can( 'edit_post', $page_id ) ) {
+			return;
+		}
+		echo '<div class="notice notice-info"><p>' . esc_html( $this->editor_notice_text( $page_id ) ) . '</p></div>';
+		$count = $this->placeholder_count( $page_id );
+		if ( $count ) {
+			echo '<div class="notice notice-warning"><p>' . esc_html(
+				sprintf(
+					/* translators: %d: number of buttons. */
+					_n( '%d button or icon on this page still links to “#”. Give it a real address so its taps are counted.', '%d buttons or icons on this page still link to “#”. Give them real addresses so their taps are counted.', $count, 'link-in-bio-report' ),
+					$count
+				)
+			) . '</p></div>';
+		}
 	}
 
 	/** Registers the starter links page as a block pattern, offered for new pages. */
@@ -1524,7 +1886,8 @@ class Link_In_Bio_Report {
 				)
 				: array(
 					'type' => 'error',
-					'msg'  => __( 'Could not send. Check the recipient and your site’s email setup.', 'link-in-bio-report' ),
+					'msg'  => $this->send_failed_message(),
+					'html' => true,
 				);
 		} else {
 			$this->notice = array(
@@ -1532,6 +1895,126 @@ class Link_In_Bio_Report {
 				'msg'  => __( 'Settings saved.', 'link-in-bio-report' ),
 			);
 		}
+	}
+
+	/**
+	 * The error shown when the test report couldn't be sent: what WordPress said, and what usually fixes it.
+	 *
+	 * @return string HTML (links and code only).
+	 */
+	private function send_failed_message() {
+		$msg = esc_html__( 'Could not send the test report.', 'link-in-bio-report' );
+		if ( '' !== $this->mail_error ) {
+			/* translators: %s: the error from WordPress's mailer. */
+			$msg .= ' ' . sprintf( esc_html__( 'WordPress said: %s', 'link-in-bio-report' ), '<code>' . esc_html( $this->mail_error ) . '</code>' );
+		}
+		if ( $this->has_smtp_plugin() ) {
+			$msg .= ' ' . esc_html__( 'Check the settings of your email (SMTP) plugin, and the recipient address.', 'link-in-bio-report' );
+		} else {
+			$msg .= ' ' . esc_html__( 'Many hosts don’t deliver email sent by WordPress itself. An SMTP plugin, which sends through a real mail service, usually fixes it.', 'link-in-bio-report' );
+			if ( current_user_can( 'install_plugins' ) ) {
+				$msg .= ' <a href="' . esc_url( admin_url( 'plugin-install.php?s=smtp&tab=search&type=term' ) ) . '">' . esc_html__( 'Find an SMTP plugin', 'link-in-bio-report' ) . '</a>';
+			}
+		}
+		return $msg;
+	}
+
+	/**
+	 * Whether a plugin that sends WordPress email through SMTP or a mail service is active.
+	 *
+	 * @return bool
+	 */
+	private function has_smtp_plugin() {
+		// SMTP plugins either hook into PHPMailer, take over wp_mail() before it sends, or replace it.
+		$found = defined( 'WPMS_PLUGIN_VER' ) || defined( 'FLUENTMAIL' ) || defined( 'POST_SMTP_VER' )
+			|| has_action( 'phpmailer_init' ) || has_filter( 'pre_wp_mail' );
+		if ( ! $found && function_exists( 'wp_mail' ) ) {
+			try {
+				$file  = wp_normalize_path( (string) ( new ReflectionFunction( 'wp_mail' ) )->getFileName() );
+				$found = '' !== $file && wp_normalize_path( ABSPATH . WPINC . '/pluggable.php' ) !== $file;
+			} catch ( ReflectionException $e ) {
+				$found = false;
+			}
+		}
+		/**
+		 * Filters whether the site sends email through an SMTP plugin or mail service.
+		 *
+		 * @param bool $found Whether a known one is active.
+		 */
+		return (bool) apply_filters( 'link_in_bio_report_has_smtp_plugin', $found );
+	}
+
+	/**
+	 * The "Last 7 days" box on the settings screen: visits, taps and the top links of each
+	 * page, so it's clear the counting works before the first report arrives.
+	 */
+	private function recent_panel() {
+		if ( ! $this->published_page_ids() ) {
+			return;
+		}
+		$now  = new DateTimeImmutable( 'now', wp_timezone() );
+		$data = $this->report_data( $now->modify( '-7 days' )->format( 'Y-m-d H:i:s' ), $now->modify( '+1 minute' )->format( 'Y-m-d H:i:s' ) );
+		$secs = $data['sections'];
+		?>
+		<div class="lbr-box lbr-recent">
+			<h2><?php esc_html_e( 'Last 7 days', 'link-in-bio-report' ); ?></h2>
+			<p class="lbr-recent-totals">
+				<?php
+				echo wp_kses(
+					sprintf(
+						/* translators: 1: people who visited, 2: link clicks. */
+						__( '%1$s visited, %2$s.', 'link-in-bio-report' ),
+						sprintf(
+							/* translators: %s: number of people, in bold. */
+							_n( '<strong>%s</strong> person', '<strong>%s</strong> people', $data['totals']['visitors'], 'link-in-bio-report' ),
+							esc_html( number_format_i18n( $data['totals']['visitors'] ) )
+						),
+						sprintf(
+							/* translators: %s: number of clicks, in bold. */
+							_n( '<strong>%s</strong> link click', '<strong>%s</strong> link clicks', $data['totals']['clicks'], 'link-in-bio-report' ),
+							esc_html( number_format_i18n( $data['totals']['clicks'] ) )
+						)
+					),
+					array( 'strong' => array() )
+				);
+				?>
+			</p>
+			<?php foreach ( $secs as $sec ) : ?>
+				<?php if ( count( $secs ) > 1 ) : ?>
+					<h3><?php echo esc_html( $sec['title'] ); ?>
+						<?php if ( $sec['is_page'] ) : ?>
+							<span><?php echo esc_html( sprintf( /* translators: 1: people, 2: clicks. */ __( '%1$s people · %2$s clicks', 'link-in-bio-report' ), number_format_i18n( $sec['visitors'] ), number_format_i18n( $sec['clicks'] ) ) ); ?></span>
+						<?php endif; ?>
+					</h3>
+				<?php endif; ?>
+				<?php if ( $sec['rows'] ) : ?>
+					<table class="widefat striped lbr-recent-table">
+						<thead><tr><th><?php esc_html_e( 'Top links', 'link-in-bio-report' ); ?></th><th class="num"><?php esc_html_e( 'Clicks', 'link-in-bio-report' ); ?></th></tr></thead>
+						<tbody>
+						<?php foreach ( array_slice( $sec['rows'], 0, 5 ) as $row ) : ?>
+							<tr><td><?php echo esc_html( $row['label'] ); ?></td><td class="num"><?php echo esc_html( number_format_i18n( $row['clicks'] ) ); ?></td></tr>
+						<?php endforeach; ?>
+						</tbody>
+					</table>
+				<?php else : ?>
+					<p class="description"><?php esc_html_e( 'No link clicks yet.', 'link-in-bio-report' ); ?></p>
+				<?php endif; ?>
+				<?php if ( $sec['sources'] ) : ?>
+					<p class="lbr-recent-sources">
+						<?php
+						$parts = array();
+						foreach ( $sec['sources'] as $src ) {
+							$parts[] = $src['label'] . ' ' . number_format_i18n( $src['visitors'] );
+						}
+						/* translators: %s: sources and their visitor counts, like "Instagram 12 · TikTok 4". */
+						echo esc_html( sprintf( __( 'Came from: %s', 'link-in-bio-report' ), implode( ' · ', $parts ) ) );
+						?>
+					</p>
+				<?php endif; ?>
+			<?php endforeach; ?>
+			<p class="description"><?php esc_html_e( 'Your own visits and taps while logged in aren’t counted. To check that counting works, open the page in a private window.', 'link-in-bio-report' ); ?></p>
+		</div>
+		<?php
 	}
 
 	/** Settings → Link in Bio Report. */
@@ -1570,7 +2053,7 @@ class Link_In_Bio_Report {
 				</div>
 			</div>
 			<?php if ( $this->notice ) : ?>
-				<div class="notice notice-<?php echo 'error' === $this->notice['type'] ? 'error' : 'success'; ?> is-dismissible"><p><?php echo esc_html( $this->notice['msg'] ); ?></p></div>
+				<div class="notice notice-<?php echo 'error' === $this->notice['type'] ? 'error' : 'success'; ?> is-dismissible"><p><?php echo empty( $this->notice['html'] ) ? esc_html( $this->notice['msg'] ) : wp_kses( $this->notice['msg'], array( 'a' => array( 'href' => array() ), 'code' => array() ) ); ?></p></div>
 			<?php endif; ?>
 
 			<p class="lbr-intro"><?php esc_html_e( 'Make a links page for your Instagram, TikTok or other social bios. Every button on it is counted, and a report of visits and taps is emailed to you. Nothing is stored in visitors’ browsers, and your own visits while logged in aren’t counted.', 'link-in-bio-report' ); ?></p>
@@ -1578,6 +2061,7 @@ class Link_In_Bio_Report {
 			<div class="lbr-layout">
 			<div class="lbr-main">
 			<?php $this->getting_started( $s, $next_str ); ?>
+			<?php $this->recent_panel(); ?>
 			<form method="post">
 				<?php wp_nonce_field( 'link_in_bio_report_save' ); ?>
 				<h2 class="title" id="lbr-links-pages"><?php esc_html_e( 'Links pages', 'link-in-bio-report' ); ?></h2>
@@ -1783,7 +2267,7 @@ class Link_In_Bio_Report {
 					$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit and publish it', 'link-in-bio-report' ) . '</a>' : ''
 				);
 			}
-			$placeholders = preg_match_all( '/href="#"|"url":"#"/', $post->post_content );
+			$placeholders = $this->placeholder_count( $id );
 			if ( $placeholders ) {
 				$problems[] = sprintf(
 					/* translators: 1: number of links, 2: page title, 3: link to edit the page. */
@@ -1835,6 +2319,27 @@ class Link_In_Bio_Report {
 						<button type="button" class="button lbr-copy" data-target="<?php echo esc_attr( $field ); ?>" data-done="<?php esc_attr_e( 'Copied', 'link-in-bio-report' ); ?>"><?php esc_html_e( 'Copy', 'link-in-bio-report' ); ?></button>
 						<a href="<?php echo esc_url( get_permalink( $id ) ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'View', 'link-in-bio-report' ); ?></a>
 					</p>
+					<details class="lbr-apps">
+						<summary><?php esc_html_e( 'In more than one app’s bio?', 'link-in-bio-report' ); ?></summary>
+						<p class="description"><?php esc_html_e( 'Give each app its own address, and the report shows how many people came from each. Visits from other sites are sorted by where they came from on their own.', 'link-in-bio-report' ); ?></p>
+						<?php foreach ( array( 'instagram', 'tiktok', 'facebook' ) as $app ) : ?>
+							<?php $app_field = $field . '-' . $app; ?>
+							<p class="lbr-bio lbr-app">
+								<label for="<?php echo esc_attr( $app_field ); ?>"><?php echo esc_html( $this->source_label( $app ) ); ?></label>
+								<input type="text" readonly class="regular-text code" id="<?php echo esc_attr( $app_field ); ?>" value="<?php echo esc_attr( add_query_arg( 'from', $app, get_permalink( $id ) ) ); ?>" />
+								<button type="button" class="button lbr-copy" data-target="<?php echo esc_attr( $app_field ); ?>" data-done="<?php esc_attr_e( 'Copied', 'link-in-bio-report' ); ?>"><?php esc_html_e( 'Copy', 'link-in-bio-report' ); ?></button>
+							</p>
+						<?php endforeach; ?>
+						<p class="description">
+							<?php
+							printf(
+								/* translators: %s: example address ending. */
+								esc_html__( 'For any other app, add %s with its name.', 'link-in-bio-report' ),
+								'<code>?from=</code>'
+							);
+							?>
+						</p>
+					</details>
 				<?php endforeach; ?>
 			<?php endif; ?>
 			<p class="lbr-next">
