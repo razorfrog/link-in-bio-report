@@ -202,7 +202,10 @@ class Link_In_Bio_Report {
 	public function maybe_upgrade() {
 		if ( get_option( 'link_in_bio_report_db_version' ) !== self::DB_VERSION ) {
 			$this->create_table();
-			update_option( 'link_in_bio_report_db_version', self::DB_VERSION );
+			// Only mark the upgrade done once the new column is there; otherwise try again next load.
+			if ( $this->has_source_column() ) {
+				update_option( 'link_in_bio_report_db_version', self::DB_VERSION );
+			}
 		}
 		if ( get_option( 'link_in_bio_report_settings_version' ) !== self::SETTINGS_VERSION ) {
 			$stored = get_option( self::OPTION, array() );
@@ -292,6 +295,18 @@ class Link_In_Bio_Report {
 	public static function deactivate() {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
 		flush_rewrite_rules();
+	}
+
+	/**
+	 * Whether the clicks table has the source column (added in 2.3).
+	 *
+	 * @return bool
+	 */
+	private function has_source_column() {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- Checking the plugin's own table during an upgrade.
+		$columns = $wpdb->get_col( $wpdb->prepare( 'DESCRIBE %i', $this->table ) );
+		return in_array( 'source', (array) $columns, true );
 	}
 
 	/** Creates or updates the clicks table. */
@@ -412,9 +427,21 @@ class Link_In_Bio_Report {
 				$page_id = $ids ? $ids[0] : 0;
 			}
 			// A refresh or back-button return within 30 min counts as one visit.
-			$this->log( 'view', $this->view_slug( $page_id ), 30 * MINUTE_IN_SECONDS, $this->normalize_source( (string) $request->get_param( 'from' ), (string) $request->get_param( 'ref' ) ) );
+			$this->log( 'view', $this->view_slug( $page_id ), 30 * MINUTE_IN_SECONDS, $this->normalize_source( $this->string_param( $request, 'from' ), $this->string_param( $request, 'ref' ) ) );
 		}
 		return new WP_REST_Response( array( 'ok' => true ), 200 );
+	}
+
+	/**
+	 * A request parameter as a string ('' when it's missing or not a string).
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @param string          $name    Parameter.
+	 * @return string
+	 */
+	private function string_param( $request, $name ) {
+		$value = $request->get_param( $name );
+		return is_string( $value ) ? $value : '';
 	}
 
 	/** Prints the beacon on the links pages only. Baked into the cached HTML, it fires in the browser. */
@@ -423,15 +450,16 @@ class Link_In_Bio_Report {
 		if ( ! $page_id || is_preview() || current_user_can( 'edit_posts' ) ) {
 			return; // Only real visitors to a published links page.
 		}
-		$url = add_query_arg( 'page', $page_id, rest_url( 'link-in-bio-report/v1/view' ) );
+		$url     = add_query_arg( 'page', $page_id, rest_url( 'link-in-bio-report/v1/view' ) );
+		$go_path = (string) wp_parse_url( home_url( '/go/' ), PHP_URL_PATH );
 		// Where the visit came from: the bio address's ?from= (or a utm_source the app added), else
 		// the referring site. It goes with the visit, and onto the page's /go/ links so taps carry it too.
 		$js = '(function(){var u=' . wp_json_encode( esc_url_raw( $url ) ) . ',q,f="",r="";'
 			. "try{q=new URLSearchParams(location.search);f=(q.get('from')||q.get('utm_source')||'').slice(0,40);}catch(e){}"
 			. "try{if(document.referrer){r=new URL(document.referrer).hostname;if(r===location.hostname){r='';}}}catch(e){}"
 			. "u+='&from='+encodeURIComponent(f)+'&ref='+encodeURIComponent(r);"
-			. "var s=f||r;if(s){document.querySelectorAll('a[href*=\"/go/\"]').forEach(function(a){try{var l=new URL(a.href);"
-			. "if(l.hostname===location.hostname&&l.pathname.indexOf('/go/')===0){l.searchParams.set('from',s);a.href=l.toString();}}catch(e){}});}"
+			. "var s=f||r;try{if(s){document.querySelectorAll('a[href*=\"/go/\"]').forEach(function(a){try{var l=new URL(a.href);"
+			. 'if(l.hostname===location.hostname&&l.pathname.indexOf(' . wp_json_encode( $go_path ) . ')===0){l.searchParams.set("from",s);a.href=l.toString();}}catch(e){}});}}catch(e){}'
 			. 'try{if(navigator.sendBeacon){navigator.sendBeacon(u);}'
 			. "else{fetch(u,{method:'POST',keepalive:true,credentials:'same-origin'});}}catch(e){}})();";
 		// The data attributes keep caching and optimization plugins from delaying or merging it.
@@ -527,7 +555,13 @@ class Link_In_Bio_Report {
 		$from = strtolower( trim( sanitize_text_field( $from ) ) );
 		if ( '' !== $from ) {
 			if ( false !== strpos( $from, '.' ) ) {
-				$from = $this->source_for_host( $from ); // Someone put a domain in from=.
+				// A host: the beacon passes on the referring site this way, or someone put a domain in from=.
+				$host = false !== strpos( $from, '/' ) ? (string) wp_parse_url( $from, PHP_URL_HOST ) : $from;
+				if ( '' === $host || $this->same_host( 'https://' . $host . '/' ) ) {
+					return '';
+				}
+				$known = $this->source_for_host( $host );
+				return '' !== $known ? $known : 'web';
 			} else {
 				$from = substr( sanitize_key( $from ), 0, 20 );
 				$from = isset( self::SOURCE_ALIASES[ $from ] ) ? self::SOURCE_ALIASES[ $from ] : $from;
@@ -575,7 +609,7 @@ class Link_In_Bio_Report {
 	 */
 	private function click_source() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A public redirect link; the value is only matched to a known key.
-		$from = isset( $_GET['from'] ) ? sanitize_text_field( wp_unslash( $_GET['from'] ) ) : '';
+		$from = isset( $_GET['from'] ) && is_string( $_GET['from'] ) ? sanitize_text_field( wp_unslash( $_GET['from'] ) ) : '';
 		if ( '' === $from ) {
 			$query = (string) wp_parse_url( (string) wp_get_raw_referer(), PHP_URL_QUERY );
 			parse_str( $query, $args );
@@ -785,10 +819,12 @@ class Link_In_Bio_Report {
 		$section = '';
 		$taken   = array(); // Slug => url, to keep two different links from sharing a slug.
 		$pattern = '#<h([23])\b[^>]*>(.*?)</h\1>|<a\b([^>]*)>(.*?)</a>#is';
+		$saved   = get_option( self::AUTO_OPTION, array() );
+		$saved   = is_array( $saved ) ? $saved : array();
 
 		return preg_replace_callback(
 			$pattern,
-			function ( $m ) use ( &$section, &$taken, &$found, $prefix ) {
+			function ( $m ) use ( &$section, &$taken, &$found, $prefix, $saved ) {
 				if ( '' !== $m[1] ) {
 					$section = $this->clean_text( $m[2] );
 					return $m[0];
@@ -802,26 +838,34 @@ class Link_In_Bio_Report {
 					return $m[0]; // Same-page anchors, mailto:, tel:, and links already tracked.
 				}
 
+				$host  = (string) wp_parse_url( $url, PHP_URL_HOST );
 				$label = $this->clean_text( $m[4] );
-				// No text (an icon or image): its aria-label, then its title, then the image's alt text.
-				foreach ( array( array( $attrs, 'aria-label' ), array( $attrs, 'title' ), array( $m[4], 'alt' ) ) as $try ) {
-					if ( '' === $label && preg_match( '#\b' . $try[1] . '\s*=\s*(["\'])(.*?)\1#is', $try[0], $am ) ) {
+				if ( '' === $label && preg_match( '#(?<![\w-])aria-label\s*=\s*(["\'])(.*?)\1#is', $attrs, $am ) ) {
+					$label = $this->clean_text( $am[2] );
+				}
+				// Before 2.3, a link with no text or aria-label was named after its host. 2.3 tries its
+				// title and the image's alt text first, but a link already counted keeps its old slug.
+				$by_host = '' === $label;
+				foreach ( array( array( $attrs, 'title' ), array( $m[4], 'alt' ) ) as $try ) {
+					if ( '' === $label && preg_match( '#(?<![\w-])' . $try[1] . '\s*=\s*(["\'])(.*?)\1#is', $try[0], $am ) ) {
 						$label = $this->clean_text( $am[2] );
 					}
 				}
 				if ( '' === $label ) {
-					$label = (string) wp_parse_url( $url, PHP_URL_HOST );
+					$label = $host;
 				}
 				$full = '' !== $section ? $section . ' · ' . $label : $label;
 
 				// Slug from the plain words only: sanitize_title() would keep the "·" as %c2%b7.
-				$base = substr( sanitize_title( remove_accents( $section . ' ' . $label ) ), 0, 60 );
-				$base = trim( $base, '-' );
+				$base = $this->slug_base( $section, $label, $prefix );
+				if ( $by_host && $label !== $host ) {
+					$old = $this->slug_base( $section, $host, $prefix );
+					if ( '' !== $old && isset( $saved[ $old ] ) && $saved[ $old ]['url'] === $url ) {
+						$base = $old;
+					}
+				}
 				if ( '' === $base ) {
 					return $m[0];
-				}
-				if ( '' !== $prefix ) {
-					$base = trim( substr( $prefix . '-' . $base, 0, 90 ), '-' );
 				}
 				$slug = $base;
 				for ( $i = 2; isset( $taken[ $slug ] ) && $taken[ $slug ] !== $url; $i++ ) {
@@ -839,6 +883,22 @@ class Link_In_Bio_Report {
 			},
 			$html
 		);
+	}
+
+	/**
+	 * The /go/ slug for a link: its section and label in plain words, after the page's prefix.
+	 *
+	 * @param string $section Nearest heading.
+	 * @param string $label   Link label.
+	 * @param string $prefix  Slug prefix for the page.
+	 * @return string '' when there are no usable words.
+	 */
+	private function slug_base( $section, $label, $prefix ) {
+		$base = trim( substr( sanitize_title( remove_accents( $section . ' ' . $label ) ), 0, 60 ), '-' );
+		if ( '' !== $base && '' !== $prefix ) {
+			$base = trim( substr( $prefix . '-' . $base, 0, 90 ), '-' );
+		}
+		return $base;
 	}
 
 	/**
@@ -929,6 +989,19 @@ class Link_In_Bio_Report {
 	 * here, so a links page saved from the editor is scanned the same way it's shown to visitors.
 	 */
 	private function load_builder_shortcodes() {
+		try {
+			$this->load_builders();
+		} catch ( Throwable $e ) {
+			return; // The page is still saved; its links are found on the first visit instead.
+		}
+		/**
+		 * Fires before a links page is rendered to find its links, for loading other builders' shortcodes.
+		 */
+		do_action( 'link_in_bio_report_before_scan' );
+	}
+
+	/** Loads WPBakery's and Divi's shortcodes when they aren't loaded yet. */
+	private function load_builders() {
 		if ( class_exists( 'WPBMap' ) && method_exists( 'WPBMap', 'addAllMappedShortcodes' ) && ! shortcode_exists( 'vc_row' ) ) {
 			WPBMap::addAllMappedShortcodes();
 		}
@@ -938,10 +1011,6 @@ class Link_In_Bio_Report {
 			}
 			et_builder_add_main_elements();
 		}
-		/**
-		 * Fires before a links page is rendered to find its links, for loading other builders' shortcodes.
-		 */
-		do_action( 'link_in_bio_report_before_scan' );
 	}
 
 	/** Suggested text for the site's privacy policy (Settings → Privacy → Policy Guide). */
@@ -957,22 +1026,23 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * How many buttons or links on a page still point at "#", as each editor saves them. A block
-	 * button has "#" in its settings ("url":"#") and its HTML (href="#"), so the larger of those two
-	 * counts is the number of buttons; WPBakery, Divi and Elementor keep links in their own formats.
+	 * How many buttons or links on a page still point at "#", as each editor saves them. Block
+	 * buttons are counted by their HTML (href="#"), and social icons by their settings, since they
+	 * save no HTML; WPBakery, Divi and Elementor keep links in their own formats.
 	 *
 	 * @param int $page_id Page ID.
 	 * @return int
 	 */
 	private function placeholder_count( $page_id ) {
-		$content = (string) get_post_field( 'post_content', $page_id );
-		$count   = max( (int) preg_match_all( '/href="#"/', $content ), (int) preg_match_all( '/"url":"#"/', $content ) );
-		$count  += (int) preg_match_all( '/\blink="url:%23\|/', $content ); // WPBakery.
-		$count  += (int) preg_match_all( '/\b(?:button_url|url|link_option_url)="#"/', $content ); // Divi.
 		$elementor = get_post_meta( $page_id, '_elementor_data', true );
-		if ( is_string( $elementor ) && '' !== $elementor ) {
-			$count += (int) preg_match_all( '/"url":"#"/', $elementor );
+		if ( is_string( $elementor ) && '' !== $elementor && 'builder' === get_post_meta( $page_id, '_elementor_edit_mode', true ) ) {
+			return (int) preg_match_all( '/"url":"#"/', $elementor ); // Elementor's own data; post_content is only a copy.
 		}
+		$content = (string) get_post_field( 'post_content', $page_id );
+		$count   = (int) preg_match_all( '/href="#"/', $content ); // Block buttons and plain HTML.
+		$count  += (int) preg_match_all( '/<!-- wp:(?:social-link|navigation-link)\b[^>]*"url":"#"/', $content ); // Blocks without saved HTML.
+		$count  += (int) preg_match_all( '/(?<![\w-])link="url:%23\|/', $content ); // WPBakery.
+		$count  += (int) preg_match_all( '/(?<![\w-])(?:button_url|url|link_option_url)="#"/', $content ); // Divi.
 		return $count;
 	}
 
@@ -1366,6 +1436,27 @@ class Link_In_Bio_Report {
 			if ( ! array_filter( wp_list_pluck( $sources, 'key' ) ) ) {
 				$sources = array();
 			}
+			// Anyone can make up a from= value, so past the first 6 named sources the rest share a row.
+			$named = array();
+			$more  = null;
+			$tail  = array();
+			foreach ( $sources as $src ) {
+				if ( '' === $src['key'] ) {
+					$tail[] = $src;
+				} elseif ( count( $named ) < 6 ) {
+					$named[] = $src;
+				} else {
+					$more = $more ? $more : array(
+						'key'      => 'more',
+						'label'    => __( 'Other sources', 'link-in-bio-report' ),
+						'visitors' => 0,
+						'clicks'   => 0,
+					);
+					$more['visitors'] += $src['visitors'];
+					$more['clicks']   += $src['clicks'];
+				}
+			}
+			$sources = array_merge( $named, $more ? array( $more ) : array(), $tail );
 			$out[] = array(
 				'title'    => $sec['title'],
 				'url'      => $sec['url'],
@@ -1720,7 +1811,7 @@ class Link_In_Bio_Report {
 			. 'wp.domReady(function(){n.createNotice("info",d.text,{id:"lbr-links-page",isDismissible:true,'
 			. 'actions:d.settings?[{label:d.label,url:d.settings}]:[]});'
 			. 'var check=function(){var c=wp.data.select("core/editor").getEditedPostContent()||"",'
-			. 'm=function(r){return(c.match(r)||[]).length;},k=Math.max(m(/href="#"/g),m(/"url":"#"/g))+m(/\\blink="url:%23\\|/g)+m(/\\b(?:button_url|url|link_option_url)="#"/g);if(k===last){return;}last=k;'
+			. 'm=function(r){return(c.match(r)||[]).length;},k=m(/href="#"/g)+m(/<!-- wp:(?:social-link|navigation-link)\\b[^>]*"url":"#"/g)+m(/(^|[^\\w-])link="url:%23\\|/g)+m(/(^|[^\\w-])(?:button_url|url|link_option_url)="#"/g);if(k===last){return;}last=k;'
 			. 'if(k){n.createNotice("warning",(k===1?d.one:d.many).replace("%d",k),{id:"lbr-placeholders",isDismissible:false});}'
 			. 'else{n.removeNotice("lbr-placeholders");}};'
 			. 'check();wp.data.subscribe(function(){clearTimeout(timer);timer=setTimeout(check,800);});});'

@@ -118,7 +118,7 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 * Where visitors came from: give each app its own bio address (`/links/?from=instagram`, `?from=tiktok`) and the report shows people and clicks for each. Visits from other sites are sorted by the referring site (Google, Facebook and others) on their own.
 * In the editor, a links page says it's being counted and shows its bio address, and warns while a button or icon still links to "#". Works in the block editor and the classic editor, and spots "#" links in Elementor, Divi and WPBakery pages.
 * Saving a WPBakery or Divi links page now fills in Tracked links right away (before, it waited for the first visit).
-* Icon and image links with no text are named from their title or image description instead of the site they link to.
+* Icon and image links with no text are named from their title or image description instead of the site they link to. Links already being counted keep their /go/ address, so their numbers carry on.
 * When the test report can't be sent, the message shows WordPress's reason and suggests an SMTP plugin.
 * Fixed: a block button linking to "#" was counted twice in the "Getting started" warning.
 
