@@ -2,8 +2,8 @@
 
 Link in Bio Report is a WordPress plugin that counts taps on a site's link-in-bio pages (like `example.com/links/`, the page an Instagram or TikTok bio points to) without cookies, and emails a weekly or monthly report with a section for each page. No outside services: everything is logged in the plugin's own table and sent with `wp_mail`.
 
-- **WordPress.org:** https://wordpress.org/plugins/link-in-bio-report/ (2.2.1 released 2026-11-28)
-- **Current version in git:** 2.2.2 (not yet on WordPress.org) · requires WordPress 6.2 and PHP 7.2 · tested up to WordPress 7.1
+- **WordPress.org:** https://wordpress.org/plugins/link-in-bio-report/ (2.2.2 released 2026-11-28)
+- **Current version in git:** 2.2.2 (same as WordPress.org) · requires WordPress 6.2 and PHP 7.2 · tested up to WordPress 7.1
 - **License:** GPLv2 or later
 
 `readme.txt` is the WordPress.org plugin page (description, FAQ, changelog). `.wordpress-org/` holds the plugin directory's banner, icon and screenshots (SVN `assets/`).
