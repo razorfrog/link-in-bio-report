@@ -4,7 +4,7 @@ Tags: link in bio, click tracking, link tracking, analytics, email report
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 2.2.2
+Stable tag: 2.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,8 @@ Counts taps on your link-in-bio pages without cookies and emails you a weekly or
 Your Instagram or TikTok bio points to a page on your own site, like `example.com/links/`. Link in Bio Report tells you how many people visited that page and which buttons they tapped, and emails you the numbers every week or month. There's nothing new to log in to and no outside service.
 
 * **Works with the page you already have.** Build the links page with the block editor, any theme or any page builder. Every outbound link on it is tracked automatically, including buttons you add later.
+* **Instagram, TikTok or somewhere else.** Give each app its own bio address (`/links/?from=tiktok`) and the report shows how many people came from each. Visits from other sites are sorted by where they came from on their own.
+* **Numbers right in WordPress.** The settings screen shows the last 7 days (visits, taps and the top links), so you can see it working before the first email arrives.
 * **Several links pages, one report.** One page per Instagram account or per location, say. The email has a colored section for each page plus a total.
 * **Weekly or monthly.** Pick the day and time, or have it sent on the 1st for the month before.
 * **No cookies.** Nothing is stored in visitors' browsers. A visitor is a salted one-way hash of IP address and browser, and the IP address is never stored.
@@ -28,7 +30,7 @@ Your Instagram or TikTok bio points to a page on your own site, like `example.co
 1. In **Settings → Link in Bio Report**, choose your links pages and who gets the report.
 2. When a links page is shown, each `http(s)` link on it is pointed at `/go/{slug}` on your site. The page itself keeps its real URLs, so you edit it as usual.
 3. A tap on `/go/{slug}` is counted, then the visitor is sent on to the real destination.
-4. The report lists, for each page, how many people visited, how many visits and taps there were, the share of visitors who tapped a link, and every link by taps.
+4. The report lists, for each page, how many people visited, how many visits and taps there were, the share of visitors who tapped a link, every link by taps, and where visitors came from.
 
 The slug and the label in the report come from the nearest heading plus the button text, so "Order online" under two different locations is counted separately.
 
@@ -81,6 +83,14 @@ The plugin reads the visitor's address only from the server's connection (REMOTE
 
 Yes. **Show the links pages on their own** (on by default) shows only the page content, with your theme's fonts and colors but without its header, footer and page title. Turn it off to show the page like any other. Developers can decide per page with the `link_in_bio_report_own_page` filter.
 
+= How do I tell Instagram and TikTok visitors apart? =
+
+Put a different address in each bio: `example.com/links/?from=instagram` in Instagram and `example.com/links/?from=tiktok` in TikTok. The settings screen has these ready to copy under **In more than one app's bio?**. Any name works after `from=`. Visits that come from another website are counted under that site (Google, Facebook, "Other websites") without any setup, and the rest are "Direct or unknown".
+
+= Does it work with Elementor, Divi and WPBakery? =
+
+Yes. Buttons, icons and image links made with Elementor, Divi or WPBakery are counted like any other link, and "Show the links pages on their own" keeps the builder's styles.
+
 = What are the /go/ addresses in the Tracked links table? =
 
 Each button is counted under an address like `/go/order-online/`, made from the nearest heading and the button text, so two "Order online" buttons under different headings are counted separately. On every links page but the first, the address starts with the page's own address. You never need to type these; the plugin points the buttons at them when the page is shown.
@@ -91,7 +101,7 @@ No. Everything is stored in a table in your own WordPress database, and the repo
 
 == Privacy ==
 
-The plugin sets no cookies and uses no outside services. For each visit or tap it stores the time, the page or link, and a 16-character visitor key: a salted one-way hash of the IP address and user agent that can't be turned back into either. IP addresses are never stored. A short-lived counter keyed by a hash of the IP address limits visits counted from one address to 30 an hour.
+The plugin sets no cookies and uses no outside services. For each visit or tap it stores the time, the page or link, where the visit came from when that's known (such as "instagram", from the bio address or the referring site's name; never the full referring address), and a 16-character visitor key: a salted one-way hash of the IP address and user agent that can't be turned back into either. IP addresses are never stored. A short-lived counter keyed by a hash of the IP address limits visits counted from one address to 30 an hour.
 
 The plugin adds suggested text to **Settings → Privacy → Policy Guide** for your privacy policy.
 
@@ -102,6 +112,15 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 3. A links page made from the starter layout.
 
 == Changelog ==
+
+= 2.3.0 =
+* A "Last 7 days" box on the settings screen: visits, taps and the top links on each page.
+* Where visitors came from: give each app its own bio address (`/links/?from=instagram`, `?from=tiktok`) and the report shows people and clicks for each. Visits from other sites are sorted by the referring site (Google, Facebook and others) on their own.
+* In the editor, a links page says it's being counted and shows its bio address, and warns while a button or icon still links to "#". Works in the block editor and the classic editor, and spots "#" links in Elementor, Divi and WPBakery pages.
+* Saving a WPBakery or Divi links page now fills in Tracked links right away (before, it waited for the first visit).
+* Icon and image links with no text are named from their title or image description instead of the site they link to. Links already being counted keep their /go/ address, so their numbers carry on.
+* When the test report can't be sent, the message shows WordPress's reason and suggests an SMTP plugin.
+* Fixed: a block button linking to "#" was counted twice in the "Getting started" warning.
 
 = 2.2.2 =
 * The report leaves out links with no clicks and says how many there were ("3 more links had no clicks.").
