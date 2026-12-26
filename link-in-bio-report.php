@@ -2461,6 +2461,7 @@ class Link_In_Bio_Report {
 			'woo-product-dropdown-widget' => array( 'Product Dropdown Widget for WooCommerce', __( 'A dropdown of WooCommerce products, by category, sorted by price, reviews or more.', 'link-in-bio-report' ) ),
 			'bulk-convert-post-format'    => array( 'Bulk Convert Post Format', __( 'Converts all posts in a category to a chosen post format.', 'link-in-bio-report' ) ),
 			'spinitron-player'            => array( 'Spinitron Player', __( 'A streaming player for radio stations that use Spinitron.', 'link-in-bio-report' ) ),
+			'accessible-restaurant-menus' => array( 'Accessible Restaurant Menus', __( 'Restaurant menus your staff can keep up to date, printed as accessible HTML.', 'link-in-bio-report' ) ),
 		);
 		?>
 		<div class="lbr-sidebar">
