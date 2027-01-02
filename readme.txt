@@ -56,7 +56,7 @@ It's tried again after 1, 4 and 12 hours. If it still can't be sent, the next re
 
 = What isn't counted? =
 
-Logged-in editors, page previews, obvious bots and link previews, browser prefetches of `/go/` links, taps that didn't come from your own site (crawlers and link scanners), double taps within a minute, refreshes within 30 minutes, and more than 30 visits or 100 taps in the same hour from one IP address. The buttons keep working either way; only the counting stops.
+Logged-in editors, page previews, obvious bots and link previews, browser prefetches of `/go/` links, taps that didn't come from your own site (crawlers and link scanners; Extra links count from anywhere), double taps within a minute, refreshes within 30 minutes, and more than 30 visits or 100 taps in the same hour from one IP address. The buttons keep working either way; only the counting stops.
 
 = How long is the data kept? =
 
@@ -64,7 +64,7 @@ Two years, then it's deleted. Deactivating the plugin keeps the data; deleting t
 
 = Can I track a /go/ link that isn't on a links page? =
 
-Yes. Open **Advanced** and add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page.
+Yes. Open **Advanced** and add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page. Some email security tools open every link in a message, so numbers for a link in an email can run a little high.
 
 = Does it work with my consent plugin? =
 
@@ -125,6 +125,7 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 * Fixed: /go/ links didn't work on sites with Plain permalinks.
 * Fixed: links inside headings weren't counted.
 * Fixed: an Extra link's address lost codes like `%20`.
+* Fixed: taps on Extra links in an email, a QR code or another site weren't counted.
 * A report that can't be sent is tried again, and the next report covers any missed days. wp-admin shows a notice until one goes out.
 * The report always covers whole weeks or months, even when WordPress runs it late.
 * The share of visitors who tapped a link counts only people whose visit was counted.

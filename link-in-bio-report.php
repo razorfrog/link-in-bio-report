@@ -405,8 +405,10 @@ class Link_In_Bio_Report {
 		}
 
 		// Only count taps that came from our own site (the links page). Crawlers
-		// and link scanners that fetch /go/ URLs directly send no Referer.
-		if ( ! $this->is_bot() && $this->is_from_site() && ! current_user_can( 'edit_posts' ) ) {
+		// and link scanners that fetch /go/ URLs directly send no Referer. Extra links are
+		// made for emails and QR codes, which send none either, so those count from anywhere.
+		$extra = isset( $this->parse_manual_links( $this->get_settings() )[ $slug ] );
+		if ( ! $this->is_bot() && ( $extra || $this->is_from_site() ) && ! current_user_can( 'edit_posts' ) ) {
 			$this->log( 'click', $slug, MINUTE_IN_SECONDS, $this->click_source(), self::CLICK_LIMIT_PER_HOUR );
 		}
 
@@ -634,7 +636,8 @@ class Link_In_Bio_Report {
 
 	/**
 	 * Where a tap on a /go/ link came from: the from= the beacon added to the link, or else the
-	 * from= or utm_source on the links page address it was tapped on (the Referer).
+	 * from= or utm_source on the links page address it was tapped on (the Referer), or else, for an
+	 * Extra link, the other site it was tapped on.
 	 *
 	 * @return string
 	 */
@@ -651,7 +654,7 @@ class Link_In_Bio_Report {
 				}
 			}
 		}
-		return $this->normalize_source( $from );
+		return $this->normalize_source( $from, (string) wp_get_raw_referer() );
 	}
 
 	/**
@@ -2704,7 +2707,7 @@ class Link_In_Bio_Report {
 								<?php
 								printf(
 									/* translators: %s: the line format. */
-									esc_html__( 'For /go/ links used somewhere other than the links pages, or to name a slug yourself. One per line: %s', 'link-in-bio-report' ),
+									esc_html__( 'For /go/ links used somewhere other than the links pages, like an email or a QR code, or to name a slug yourself. Taps on these count wherever the link is. One per line: %s', 'link-in-bio-report' ),
 									'<code>Label | slug | https://destination-url</code>'
 								);
 								?>
