@@ -2,7 +2,7 @@
 Contributors: razorfrog
 Tags: link in bio, click tracking, link tracking, analytics, email report
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.2
 Stable tag: 2.3.1
 License: GPLv2 or later
