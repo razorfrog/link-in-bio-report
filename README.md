@@ -28,7 +28,7 @@ Versions up to 2.1 were a private plugin, Razorfrog Link Report, in a `link-repo
 |---|---|---|
 | `link_in_bio_report_consent_handlers` | filter | Array of name => callback; each runs on a links page (gets the page ID) to hide a consent plugin's banner. `gdpr-cookie-compliance` is built in. |
 | `link_in_bio_report_hide_cookie_banner` | filter | Bool, per page: return false to keep the banner on that page. Gets the setting and the page ID. |
-| `link_in_bio_report_client_ip` | filter | The visitor IP used for the hourly limits and the anonymous visitor key. Defaults to `REMOTE_ADDR` only; proxy headers aren't trusted. |
+| `link_in_bio_report_client_ip` | filter | The visitor IP used for the hourly limits and the anonymous visitor key. Defaults to `REMOTE_ADDR` only; proxy headers aren't trusted. IPv6 addresses are cut to their /64 network afterwards, since Safari can send the visit and the tap from different addresses in it. |
 | `link_in_bio_report_own_page` | filter | Bool, per page: return false to show a links page with the theme's own template even when "Show the links pages on their own" is on. Gets the page ID. |
 
 ## Data

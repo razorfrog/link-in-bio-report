@@ -126,6 +126,7 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 * Fixed: links inside headings weren't counted.
 * Fixed: an Extra link's address lost codes like `%20`, and any link's address lost `|`, `'` and `$`.
 * Fixed: taps on Extra links in an email, a QR code or another site weren't counted.
+* Fixed: on IPv6 connections, one person could count as two, because browsers like Safari can use a different address for the visit and the tap.
 * A report that can't be sent is tried again, and the next report covers any missed days. wp-admin shows a notice until one goes out.
 * The report always covers whole weeks or months, even when WordPress runs it late.
 * The share of visitors who tapped a link counts only people whose visit was counted.

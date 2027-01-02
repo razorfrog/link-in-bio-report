@@ -568,7 +568,7 @@ class Link_In_Bio_Report {
 	 * Only REMOTE_ADDR is trusted: proxy headers like CF-Connecting-IP or X-Forwarded-For can be
 	 * sent by anyone. Behind Cloudflare or another proxy, the web server should restore the real
 	 * address into REMOTE_ADDR (most hosts do); a site that can't can supply the address it trusts
-	 * with the `link_in_bio_report_client_ip` filter.
+	 * with the `link_in_bio_report_client_ip` filter. An IPv6 address is cut to its network.
 	 *
 	 * @return string
 	 */
@@ -582,7 +582,26 @@ class Link_In_Bio_Report {
 		 * @param string $ip The REMOTE_ADDR address, or '' when it isn't a valid IP.
 		 */
 		$filtered = apply_filters( 'link_in_bio_report_client_ip', $ip );
-		return is_string( $filtered ) && filter_var( $filtered, FILTER_VALIDATE_IP ) ? $filtered : $ip;
+		return $this->ip_network( is_string( $filtered ) && filter_var( $filtered, FILTER_VALIDATE_IP ) ? $filtered : $ip );
+	}
+
+	/**
+	 * An IPv6 address's network (its first half, /64); an IPv4 address as it is. Phones and computers
+	 * change the second half often, and Safari can send a visit's beacon and the taps after it from
+	 * different ones, which would count one person as two.
+	 *
+	 * @param string $ip A valid IP address, or ''.
+	 * @return string
+	 */
+	private function ip_network( $ip ) {
+		if ( false === strpos( $ip, ':' ) ) {
+			return $ip;
+		}
+		$bytes = inet_pton( $ip );
+		if ( 0 === strpos( $bytes, str_repeat( "\0", 10 ) . "\xff\xff" ) ) {
+			return inet_ntop( substr( $bytes, 12 ) ); // An IPv4 address written as IPv6 (::ffff:192.0.2.1).
+		}
+		return inet_ntop( substr( $bytes, 0, 8 ) . str_repeat( "\0", 8 ) );
 	}
 
 	/**
