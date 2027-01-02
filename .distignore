@@ -6,6 +6,7 @@
 .DS_Store
 __MACOSX
 README.md
+t3.json
 phpcs.xml.dist
 composer.json
 composer.lock
