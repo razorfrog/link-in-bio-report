@@ -1,7 +1,7 @@
 <?php
 /**
  * Runs when the plugin is deleted from the Plugins screen: removes the clicks table,
- * the plugin's options, its visit-counter transients and the scheduled report.
+ * the plugin's options, its visit-counter transients and its scheduled jobs.
  * (Deactivating keeps everything.)
  *
  * @package Link_In_Bio_Report
@@ -20,7 +20,7 @@ function link_in_bio_report_uninstall_site() {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- Dropping the plugin's own table on uninstall.
 	$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'link_in_bio_report_clicks' ) );
 
-	foreach ( array( 'link_in_bio_report_settings', 'link_in_bio_report_auto_links', 'link_in_bio_report_db_version', 'link_in_bio_report_settings_version' ) as $option ) {
+	foreach ( array( 'link_in_bio_report_settings', 'link_in_bio_report_auto_links', 'link_in_bio_report_db_version', 'link_in_bio_report_settings_version', 'link_in_bio_report_state' ) as $option ) {
 		delete_option( $option );
 	}
 
@@ -36,6 +36,7 @@ function link_in_bio_report_uninstall_site() {
 	);
 
 	wp_clear_scheduled_hook( 'link_in_bio_report_send_report' );
+	wp_clear_scheduled_hook( 'link_in_bio_report_cleanup' );
 }
 
 if ( is_multisite() ) {

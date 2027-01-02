@@ -4,7 +4,7 @@ Tags: link in bio, click tracking, link tracking, analytics, email report
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -50,9 +50,13 @@ If a security plugin blocks the REST API for visitors, allow `/wp-json/link-in-b
 
 No. Leave the real URLs in place. The plugin rewrites them to `/go/` links when the page is shown, and leaves links that already point at `/go/` alone.
 
+= What happens if a report can't be sent? =
+
+It's tried again after 1, 4 and 12 hours. If it still can't be sent, the next report covers the missed days too (up to 5 weeks, or 3 months for monthly reports). Until a report goes out, the Dashboard and the settings screen say what WordPress's mailer answered.
+
 = What isn't counted? =
 
-Logged-in editors, page previews, obvious bots and link previews, browser prefetches of `/go/` links, taps that didn't come from your own site (crawlers and link scanners), double taps within a minute, refreshes within 30 minutes, and more than 30 visits an hour from one IP address.
+Logged-in editors, page previews, obvious bots and link previews, browser prefetches of `/go/` links, taps that didn't come from your own site (crawlers and link scanners; Extra links count from anywhere), double taps within a minute, refreshes within 30 minutes, and more than 30 visits or 100 taps in the same hour from one IP address. The buttons keep working either way; only the counting stops.
 
 = How long is the data kept? =
 
@@ -60,7 +64,7 @@ Two years, then it's deleted. Deactivating the plugin keeps the data; deleting t
 
 = Can I track a /go/ link that isn't on a links page? =
 
-Yes. Open **Advanced** and add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page.
+Yes. Open **Advanced** and add it under **Extra links**, one per line: `Label | slug | https://destination-url`. It then works at `/go/slug/` anywhere, such as in an email or on a flyer QR code, and is counted under the main links page. Some email security tools open every link in a message, so numbers for a link in an email can run a little high.
 
 = Does it work with my consent plugin? =
 
@@ -101,7 +105,7 @@ No. Everything is stored in a table in your own WordPress database, and the repo
 
 == Privacy ==
 
-The plugin sets no cookies and uses no outside services. For each visit or tap it stores the time, the page or link, where the visit came from when that's known (such as "instagram", from the bio address or the referring site's name; never the full referring address), and a 16-character visitor key: a salted one-way hash of the IP address and user agent that can't be turned back into either. IP addresses are never stored. A short-lived counter keyed by a hash of the IP address limits visits counted from one address to 30 an hour.
+The plugin sets no cookies and uses no outside services. For each visit or tap it stores the time, the page or link, where the visit came from when that's known (such as "instagram", from the bio address or the referring site's name; never the full referring address), and a 16-character visitor key: a salted one-way hash of the IP address and user agent that can't be turned back into either. IP addresses are never stored. A short-lived counter keyed by a hash of the IP address limits what's counted from one address to 30 visits and 100 taps an hour.
 
 The plugin adds suggested text to **Settings → Privacy → Policy Guide** for your privacy policy.
 
@@ -112,6 +116,24 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 3. A links page made from the starter layout.
 
 == Changelog ==
+
+= 2.3.1 =
+* Fixed: taps on links with `rel="noreferrer"`, which some editors add to links that open in a new tab, weren't counted. At most, the site the link goes to sees your site's address, never the page's.
+* Fixed: previewing changes to a links page could change where the live page's buttons went.
+* Fixed: two buttons could end up sharing a /go/ address, or swap addresses when one was removed.
+* Fixed: buttons named only with a number ("2026"), and some long names in non-Latin letters, went to the home page.
+* Fixed: /go/ links didn't work on sites with Plain permalinks.
+* Fixed: links inside headings weren't counted.
+* Fixed: an Extra link's address lost codes like `%20`, and any link's address lost `|`, `'` and `$`.
+* Fixed: taps on Extra links in an email, a QR code or another site weren't counted.
+* Fixed: on IPv6 connections, one person could count as two, because browsers like Safari can use a different address for the visit and the tap.
+* A report that can't be sent is tried again, and the next report covers any missed days. wp-admin shows a notice until one goes out.
+* The report always covers whole weeks or months, even when WordPress runs it late.
+* The share of visitors who tapped a link counts only people whose visit was counted.
+* Changing a links page's address no longer loses its earlier visits (visits from before this update still go by the old address), and a page taken off the list no longer adds its taps to the main page.
+* Refreshing a links page no longer uses up the hourly limit per IP address. Taps have a limit too: 100 an hour.
+* Old records are cleaned up daily, even when no report goes out.
+* Fixed: apostrophes in page titles showed as codes in the report.
 
 = 2.3.0 =
 * A "Last 7 days" box on the settings screen: visits, taps and the top links on each page.
