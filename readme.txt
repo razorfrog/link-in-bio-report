@@ -118,13 +118,13 @@ The plugin adds suggested text to **Settings → Privacy → Policy Guide** for 
 == Changelog ==
 
 = 2.3.1 =
-* Fixed: taps on links with `rel="noreferrer"`, which some editors add to links that open in a new tab, weren't counted. The site the link goes to still isn't told where the visitor came from.
+* Fixed: taps on links with `rel="noreferrer"`, which some editors add to links that open in a new tab, weren't counted. At most, the site the link goes to sees your site's address, never the page's.
 * Fixed: previewing changes to a links page could change where the live page's buttons went.
 * Fixed: two buttons could end up sharing a /go/ address, or swap addresses when one was removed.
 * Fixed: buttons named only with a number ("2026"), and some long names in non-Latin letters, went to the home page.
 * Fixed: /go/ links didn't work on sites with Plain permalinks.
 * Fixed: links inside headings weren't counted.
-* Fixed: an Extra link's address lost codes like `%20`.
+* Fixed: an Extra link's address lost codes like `%20`, and any link's address lost `|`, `'` and `$`.
 * Fixed: taps on Extra links in an email, a QR code or another site weren't counted.
 * A report that can't be sent is tried again, and the next report covers any missed days. wp-admin shows a notice until one goes out.
 * The report always covers whole weeks or months, even when WordPress runs it late.

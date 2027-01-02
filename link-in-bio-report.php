@@ -412,9 +412,18 @@ class Link_In_Bio_Report {
 			$this->log( 'click', $slug, MINUTE_IN_SECONDS, $this->click_source(), self::CLICK_LIMIT_PER_HOUR );
 		}
 
+		// wp_redirect() drops | ' and $ from an address, so send them as codes.
+		$url = strtr(
+			esc_url_raw( $links[ $slug ]['url'] ),
+			array(
+				'|' => '%7C',
+				"'" => '%27',
+				'$' => '%24',
+			)
+		);
 		// These are outbound links, so the destination is usually another site.
 		// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Off-site destinations set by an admin on the links page.
-		wp_redirect( esc_url_raw( $links[ $slug ]['url'] ), 302 );
+		wp_redirect( $url, 302 );
 		exit;
 	}
 
@@ -1005,7 +1014,9 @@ class Link_In_Bio_Report {
 	/**
 	 * A tap only counts when the browser says it came from this site, and rel="noreferrer" (which
 	 * some editors add to links that open in a new tab) stops it saying so. Swaps it for
-	 * referrerpolicy="same-origin", which tells this site but still not the one the link goes to.
+	 * referrerpolicy="same-origin", which tells this site but not the one the link goes to. (A server
+	 * that adds its own Referrer-Policy header to the redirect overrides that; with the usual
+	 * strict-origin-when-cross-origin, the other site sees this site's address but not the page's.)
 	 *
 	 * @param string $attrs The <a> tag's attributes.
 	 * @return string
