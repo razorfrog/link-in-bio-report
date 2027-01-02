@@ -3,7 +3,7 @@
  * Plugin Name:       Link in Bio Report
  * Plugin URI:        https://razorfrog.com/link-in-bio-report/
  * Description:       Counts taps on your link-in-bio pages without cookies and emails you a weekly or monthly report, with a section for each page. Works with any theme or page builder.
- * Version:           2.3.0
+ * Version:           2.3.1
  * Requires at least: 6.2
  * Requires PHP:      7.2
  * Author:            Razorfrog Web Design
@@ -33,14 +33,29 @@ class Link_In_Bio_Report {
 
 	const OPTION     = 'link_in_bio_report_settings';
 	const CRON_HOOK  = 'link_in_bio_report_send_report';
-	const VERSION    = '2.3.0';
+	const VERSION    = '2.3.1';
 	const DB_VERSION = '3'; // 3 added the source column.
 
-	/** Rows older than this are deleted when a report runs. */
+	/** Daily cleanup of old rows, separate from the report so it runs even when no report goes out. */
+	const CLEANUP_HOOK = 'link_in_bio_report_cleanup';
+
+	/**
+	 * What the schedule is doing: due (when the next report is for), end and frequency (the last
+	 * period reported), tries, error and failed_at (when a report couldn't be sent).
+	 */
+	const STATE_OPTION = 'link_in_bio_report_state';
+
+	/** When a report can't be sent, how long to wait before each new try, in hours. */
+	const RETRY_HOURS = array( 1, 4, 12 );
+
+	/** Rows older than this are deleted by the daily cleanup. */
 	const RETENTION_DAYS = 730;
 
-	/** Most pageview beacons accepted per IP address per hour; the rest are ignored. */
+	/** Most visits counted per IP address per clock hour; the rest are ignored. */
 	const VIEW_LIMIT_PER_HOUR = 30;
+
+	/** Most taps counted per IP address per clock hour. The links keep working past it. */
+	const CLICK_LIMIT_PER_HOUR = 100;
 
 	/** Links found on the links pages (built when a page is shown): slug => label, url, seen, page. */
 	const AUTO_OPTION = 'link_in_bio_report_auto_links';
@@ -145,12 +160,14 @@ class Link_In_Bio_Report {
 
 		// The scheduled report.
 		add_action( self::CRON_HOOK, array( $this, 'run_scheduled_report' ) );
+		add_action( self::CLEANUP_HOOK, array( $this, 'purge_old_rows' ) );
 
 		// Admin settings screen.
 		add_action( 'admin_menu', array( $this, 'admin_menu' ) );
 		add_action( 'admin_init', array( $this, 'handle_admin_actions' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'admin_assets' ) );
 		add_action( 'admin_notices', array( $this, 'activation_notice' ) );
+		add_action( 'admin_notices', array( $this, 'report_failed_notice' ) );
 		add_action( 'admin_post_link_in_bio_report_create_page', array( $this, 'create_starter_page' ) );
 		add_action( 'admin_init', array( $this, 'privacy_policy_content' ) );
 		add_action( 'wp_after_insert_post', array( $this, 'scan_on_save' ), 10, 2 );
@@ -239,6 +256,9 @@ class Link_In_Bio_Report {
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			$this->schedule_next();
 		}
+		if ( ! wp_next_scheduled( self::CLEANUP_HOOK ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::CLEANUP_HOOK );
+		}
 	}
 
 	/* ---------------------------------------------------------------------
@@ -294,6 +314,7 @@ class Link_In_Bio_Report {
 	/** Stops the reports. The logged data stays until the plugin is deleted. */
 	public static function deactivate() {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
+		wp_clear_scheduled_hook( self::CLEANUP_HOOK );
 		flush_rewrite_rules();
 	}
 
@@ -353,7 +374,8 @@ class Link_In_Bio_Report {
 	/** A /go/{slug} redirect link was hit. (Pageviews are logged by the beacon, so they survive page caching.) */
 	public function handle_request() {
 		$slug = get_query_var( 'link_in_bio_report_go' );
-		if ( $slug ) {
+		// Anyone can send ?link_in_bio_report_go[]=x, so check it's text. "0" is a valid slug.
+		if ( is_string( $slug ) && '' !== $slug ) {
 			$this->handle_go( sanitize_title( $slug ) );
 		}
 	}
@@ -364,15 +386,15 @@ class Link_In_Bio_Report {
 	 * @param string $slug Link slug.
 	 */
 	private function handle_go( $slug ) {
+		// Never let a CDN/page cache store the redirect itself.
+		nocache_headers();
+
 		$links = $this->parse_links();
 		if ( ! isset( $links[ $slug ] ) ) {
 			// Unknown slug: don't log, send them home rather than 404 into a redirect.
 			wp_safe_redirect( home_url( '/' ), 302 );
 			exit;
 		}
-
-		// Never let a CDN/page cache store the redirect itself.
-		nocache_headers();
 
 		// Browser prefetch/prerender (speculation rules, instant.page, WP Rocket
 		// "preload links", etc.). Answer with a non-2xx so the browser discards
@@ -385,7 +407,7 @@ class Link_In_Bio_Report {
 		// Only count taps that came from our own site (the links page). Crawlers
 		// and link scanners that fetch /go/ URLs directly send no Referer.
 		if ( ! $this->is_bot() && $this->is_from_site() && ! current_user_can( 'edit_posts' ) ) {
-			$this->log( 'click', $slug, MINUTE_IN_SECONDS, $this->click_source() );
+			$this->log( 'click', $slug, MINUTE_IN_SECONDS, $this->click_source(), self::CLICK_LIMIT_PER_HOUR );
 		}
 
 		// These are outbound links, so the destination is usually another site.
@@ -419,15 +441,20 @@ class Link_In_Bio_Report {
 	 */
 	public function rest_view( $request ) {
 		nocache_headers();
-		if ( ! $this->is_bot() && $this->view_allowed() ) {
+		if ( ! $this->is_bot() ) {
 			$ids     = $this->page_ids();
-			$page_id = absint( $request->get_param( 'page' ) );
-			// Cached copies from 2.0 send no page: count them for the main (first) page.
-			if ( ! in_array( $page_id, $ids, true ) ) {
+			$page    = $request->get_param( 'page' );
+			$page_id = is_scalar( $page ) ? absint( $page ) : 0;
+			if ( ! $ids || null === $page ) {
+				// Cached copies from 2.0 send no page: count them for the main (first) page.
 				$page_id = $ids ? $ids[0] : 0;
+			} elseif ( ! in_array( $page_id, $ids, true ) ) {
+				$page_id = -1; // A cached copy of a page that's no longer a links page.
 			}
-			// A refresh or back-button return within 30 min counts as one visit.
-			$this->log( 'view', $this->view_slug( $page_id ), 30 * MINUTE_IN_SECONDS, $this->normalize_source( $this->string_param( $request, 'from' ), $this->string_param( $request, 'ref' ) ) );
+			if ( $page_id >= 0 ) {
+				// A refresh or back-button return within 30 min counts as one visit.
+				$this->log( 'view', $this->view_key( $page_id ), 30 * MINUTE_IN_SECONDS, $this->normalize_source( $this->string_param( $request, 'from' ), $this->string_param( $request, 'ref' ) ), self::VIEW_LIMIT_PER_HOUR );
+			}
 		}
 		return new WP_REST_Response( array( 'ok' => true ), 200 );
 	}
@@ -451,15 +478,14 @@ class Link_In_Bio_Report {
 			return; // Only real visitors to a published links page.
 		}
 		$url     = add_query_arg( 'page', $page_id, rest_url( 'link-in-bio-report/v1/view' ) );
-		$go_path = (string) wp_parse_url( home_url( '/go/' ), PHP_URL_PATH );
 		// Where the visit came from: the bio address's ?from= (or a utm_source the app added), else
 		// the referring site. It goes with the visit, and onto the page's /go/ links so taps carry it too.
 		$js = '(function(){var u=' . wp_json_encode( esc_url_raw( $url ) ) . ',q,f="",r="";'
 			. "try{q=new URLSearchParams(location.search);f=(q.get('from')||q.get('utm_source')||'').slice(0,40);}catch(e){}"
 			. "try{if(document.referrer){r=new URL(document.referrer).hostname;if(r===location.hostname){r='';}}}catch(e){}"
 			. "u+='&from='+encodeURIComponent(f)+'&ref='+encodeURIComponent(r);"
-			. "var s=f||r;try{if(s){document.querySelectorAll('a[href*=\"/go/\"]').forEach(function(a){try{var l=new URL(a.href);"
-			. 'if(l.hostname===location.hostname&&l.pathname.indexOf(' . wp_json_encode( $go_path ) . ')===0){l.searchParams.set("from",s);a.href=l.toString();}}catch(e){}});}}catch(e){}'
+			. "var s=f||r;try{if(s){document.querySelectorAll('a[href*=\"/go/\"],a[href*=\"link_in_bio_report_go=\"]').forEach(function(a){try{var l=new URL(a.href);"
+			. 'if(l.hostname===location.hostname&&(l.searchParams.has("link_in_bio_report_go")||' . wp_json_encode( $this->go_paths() ) . '.some(function(p){return l.pathname.indexOf(p)===0;}))){l.searchParams.set("from",s);a.href=l.toString();}}catch(e){}});}}catch(e){}'
 			. 'try{if(navigator.sendBeacon){navigator.sendBeacon(u);}'
 			. "else{fetch(u,{method:'POST',keepalive:true,credentials:'same-origin'});}}catch(e){}})();";
 		// The data attributes keep caching and optimization plugins from delaying or merging it.
@@ -484,8 +510,9 @@ class Link_In_Bio_Report {
 	 * @param string $slug   Link slug, or the page path for a view.
 	 * @param int    $dedupe Seconds.
 	 * @param string $source Where the visit came from (see normalize_source()), or ''.
+	 * @param int    $limit  Most events of this type to count per IP address per hour (0 for no limit).
 	 */
-	private function log( $type, $slug, $dedupe = 0, $source = '' ) {
+	private function log( $type, $slug, $dedupe = 0, $source = '', $limit = 0 ) {
 		global $wpdb;
 		$visitor = $this->visitor_id();
 
@@ -504,6 +531,10 @@ class Link_In_Bio_Report {
 			if ( $recent ) {
 				return;
 			}
+		}
+		// After the dedupe, so refreshes don't use up the limit.
+		if ( $limit > 0 && ! $this->under_limit( $type, $limit ) ) {
+			return;
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- The plugin's own table.
@@ -648,16 +679,19 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * Per-IP cap on pageview beacons. Changing the user agent changes the visitor key,
-	 * so the 30-minute dedupe alone doesn't stop a flood from one address.
-	 * The counter is a transient keyed by a hash of the IP, so no IP is stored.
+	 * Per-IP cap on what's counted. Changing the user agent changes the visitor key,
+	 * so the dedupe alone doesn't stop a flood from one address.
+	 * The counter is a transient keyed by a hash of the IP and the clock hour, so no IP is
+	 * stored and a steady trickle of visitors from a shared address never adds up to a block.
 	 *
+	 * @param string $type  'click' or 'view'.
+	 * @param int    $limit Most events per hour.
 	 * @return bool
 	 */
-	private function view_allowed() {
-		$key   = 'link_in_bio_report_rl_' . substr( hash_hmac( 'sha256', $this->client_ip(), wp_salt( 'auth' ) ), 0, 16 );
+	private function under_limit( $type, $limit ) {
+		$key   = 'link_in_bio_report_rl_' . substr( hash_hmac( 'sha256', $type . '|' . gmdate( 'YmdH' ) . '|' . $this->client_ip(), wp_salt( 'auth' ) ), 0, 16 );
 		$count = (int) get_transient( $key );
-		if ( $count >= self::VIEW_LIMIT_PER_HOUR ) {
+		if ( $count >= $limit ) {
 			return false;
 		}
 		set_transient( $key, $count + 1, HOUR_IN_SECONDS );
@@ -748,7 +782,29 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * Slug that a page's visits are logged under: its path, like "links" or "links-berkeley".
+	 * What a page's visits are logged under: "page:12". Before 2.3.1 it was the page's path, so
+	 * a page that got a new address lost its earlier visits; the report still reads those rows.
+	 *
+	 * @param int $page_id Page ID, or 0 when no page is chosen.
+	 * @return string
+	 */
+	private function view_key( $page_id ) {
+		return $page_id ? 'page:' . (int) $page_id : $this->view_slug( 0 );
+	}
+
+	/**
+	 * A page's title as plain text. get_the_title() turns apostrophes and dashes into entities
+	 * like &#8217;, which would show as they are once escaped.
+	 *
+	 * @param int $page_id Page ID.
+	 * @return string
+	 */
+	private function page_title( $page_id ) {
+		return html_entity_decode( get_the_title( $page_id ), ENT_QUOTES, 'UTF-8' );
+	}
+
+	/**
+	 * A page's path, like "links" or "links-berkeley".
 	 *
 	 * @param int $page_id Page ID.
 	 * @return string
@@ -799,54 +855,123 @@ class Link_In_Bio_Report {
 			return $html; // Some other post's content shown on the page (a widget, a related post).
 		}
 
+		// A preview keeps its real links: saving them would change where the live page's buttons go.
+		if ( $this->is_previewing( $page_id ) ) {
+			return $html;
+		}
+
 		$found = array();
-		$html  = $this->process_html( $html, $found, $this->slug_prefix( $page_id ) );
-		$this->remember_auto_links( $found, is_preview(), $page_id );
+		$html  = $this->process_html( $html, $found, $page_id );
+		$this->remember_auto_links( $found, $page_id );
 		return $html;
 	}
 
 	/**
-	 * Walks the page HTML in order. h2/h3 headings set the section (so "Order to go"
-	 * under San Francisco and under Oakland stay apart); each http(s) link becomes
-	 * /go/{section-label}. Returns the new HTML; $found gets slug => label, url.
+	 * Whether the page is shown as a draft, a preview or inside a page builder's editor, where
+	 * its links may not be the published ones.
 	 *
-	 * @param string $html   Page HTML.
-	 * @param array  $found  Filled with the links found.
-	 * @param string $prefix Slug prefix for this page.
+	 * @param int $page_id Page ID.
+	 * @return bool
+	 */
+	private function is_previewing( $page_id ) {
+		if ( is_preview() || is_customize_preview() ) {
+			return true;
+		}
+		// Elementor, Divi and WPBakery's front-end editors.
+		foreach ( array( 'elementor-preview', 'et_fb', 'vc_editable' ) as $arg ) {
+			if ( isset( $_GET[ $arg ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only checks that it's there.
+				return true;
+			}
+		}
+		$status = get_post_status( $page_id );
+		return $status && ! in_array( $status, array( 'publish', 'private' ), true );
+	}
+
+	/**
+	 * Points each http(s) link in the page HTML at its /go/ address. Returns the new HTML (or the
+	 * HTML as it was, when it can't be read); $found gets slug => label, url.
+	 *
+	 * @param string $html    Page HTML.
+	 * @param array  $found   Filled with the links found.
+	 * @param int    $page_id Page ID.
 	 * @return string
 	 */
-	private function process_html( $html, &$found, $prefix = '' ) {
+	private function process_html( $html, &$found, $page_id ) {
 		$section = '';
-		$taken   = array(); // Slug => url, to keep two different links from sharing a slug.
-		$pattern = '#<h([23])\b[^>]*>(.*?)</h\1>|<a\b([^>]*)>(.*?)</a>#is';
-		$saved   = get_option( self::AUTO_OPTION, array() );
-		$saved   = is_array( $saved ) ? $saved : array();
+		$links   = array();
+		$marked  = $this->mark_links( $html, $section, $links );
+		if ( null === $marked || ! $links ) {
+			return null === $marked ? $html : $marked;
+		}
+		// Slugs are given out once all the links are known, so one that's moved keeps its own.
+		$swap = array();
+		foreach ( $this->assign_slugs( $links, $page_id ) as $i => $slug ) {
+			$swap[ $this->link_marker( $i ) ] = esc_url( $this->go_url( $slug ) );
+			$found[ $slug ]                   = array(
+				'label' => $links[ $i ]['label'],
+				'url'   => $links[ $i ]['url'],
+			);
+		}
+		return strtr( $marked, $swap );
+	}
 
+	/**
+	 * Stands in for a link's /go/ address until its slug is known.
+	 *
+	 * @param int $i Position in the list of links.
+	 * @return string
+	 */
+	private function link_marker( $i ) {
+		return '%%link-in-bio-report-' . $i . '%%';
+	}
+
+	/**
+	 * Walks the HTML in order, collecting its http(s) links and putting a marker in each one's href.
+	 * h2/h3 headings set the section, so "Order to go" under San Francisco and under Oakland stay apart.
+	 *
+	 * @param string $html    HTML.
+	 * @param string $section Nearest heading so far.
+	 * @param array  $links   Gets label, url, base (slug) and host_base (see below) for each link.
+	 * @return string|null Null when the HTML can't be read.
+	 */
+	private function mark_links( $html, &$section, &$links ) {
 		return preg_replace_callback(
-			$pattern,
-			function ( $m ) use ( &$section, &$taken, &$found, $prefix, $saved ) {
+			'#<h([23])\b([^>]*)>(.*?)</h\1>|<a\b([^>]*)>(.*?)</a>#is',
+			function ( $m ) use ( &$section, &$links ) {
 				if ( '' !== $m[1] ) {
-					$section = $this->clean_text( $m[2] );
+					$out = $m[0];
+					if ( false !== stripos( $m[3], '<a' ) ) {
+						// A linked heading: the heading's text is the link's label.
+						$none  = '';
+						$inner = $this->mark_links( $m[3], $none, $links );
+						if ( null !== $inner ) {
+							$out = substr_replace( $m[0], $inner, strlen( '<h2' . $m[2] . '>' ), strlen( $m[3] ) );
+						}
+					}
+					$section = $this->clean_text( $m[3] );
+					return $out;
+				}
+				$attrs = $m[4];
+				if ( ! preg_match( '#(?<![\w-])href\s*=\s*(["\'])(.*?)\1#is', $attrs, $hm, PREG_OFFSET_CAPTURE ) ) {
 					return $m[0];
 				}
-				$attrs = $m[3];
-				if ( ! preg_match( '#\bhref\s*=\s*(["\'])(.*?)\1#is', $attrs, $hm ) ) {
-					return $m[0];
+				$url = html_entity_decode( trim( $hm[2][0] ), ENT_QUOTES, 'UTF-8' );
+				if ( ! preg_match( '#^https?://#i', $url ) ) {
+					return $m[0]; // Same-page anchors, mailto:, tel:.
 				}
-				$url = html_entity_decode( trim( $hm[2] ), ENT_QUOTES, 'UTF-8' );
-				if ( ! preg_match( '#^https?://#i', $url ) || $this->is_go_url( $url ) ) {
-					return $m[0]; // Same-page anchors, mailto:, tel:, and links already tracked.
+				if ( $this->is_go_url( $url ) ) {
+					return '<a' . $this->allow_referrer( $attrs ) . '>' . $m[5] . '</a>'; // Already tracked.
 				}
 
 				$host  = (string) wp_parse_url( $url, PHP_URL_HOST );
-				$label = $this->clean_text( $m[4] );
+				$label = $this->clean_text( $m[5] );
 				if ( '' === $label && preg_match( '#(?<![\w-])aria-label\s*=\s*(["\'])(.*?)\1#is', $attrs, $am ) ) {
 					$label = $this->clean_text( $am[2] );
 				}
 				// Before 2.3, a link with no text or aria-label was named after its host. 2.3 tries its
 				// title and the image's alt text first, but a link already counted keeps its old slug.
 				$by_host = '' === $label;
-				foreach ( array( array( $attrs, 'title' ), array( $m[4], 'alt' ) ) as $try ) {
+				foreach ( array( array( $attrs, 'title' ), array( $m[5], 'alt' ) ) as $try ) {
 					if ( '' === $label && preg_match( '#(?<![\w-])' . $try[1] . '\s*=\s*(["\'])(.*?)\1#is', $try[0], $am ) ) {
 						$label = $this->clean_text( $am[2] );
 					}
@@ -854,61 +979,188 @@ class Link_In_Bio_Report {
 				if ( '' === $label ) {
 					$label = $host;
 				}
-				$full = '' !== $section ? $section . ' · ' . $label : $label;
 
 				// Slug from the plain words only: sanitize_title() would keep the "·" as %c2%b7.
-				$base = $this->slug_base( $section, $label, $prefix );
-				if ( $by_host && $label !== $host ) {
-					$old = $this->slug_base( $section, $host, $prefix );
-					if ( '' !== $old && isset( $saved[ $old ] ) && $saved[ $old ]['url'] === $url ) {
-						$base = $old;
-					}
-				}
+				$base = $this->slug_base( $section, $label );
 				if ( '' === $base ) {
 					return $m[0];
 				}
-				$slug = $base;
-				for ( $i = 2; isset( $taken[ $slug ] ) && $taken[ $slug ] !== $url; $i++ ) {
-					$slug = $base . '-' . $i;
-				}
-				$taken[ $slug ] = $url;
-				$found[ $slug ] = array(
-					'label' => $full,
-					'url'   => $url,
+				$i       = count( $links );
+				$links[] = array(
+					'label'     => '' !== $section ? $section . ' · ' . $label : $label,
+					'url'       => $url,
+					'base'      => $base,
+					'host_base' => $by_host ? $this->slug_base( $section, $host ) : '',
 				);
-
-				$go       = esc_url( home_url( '/go/' . $slug . '/' ) );
-				$new_attr = str_replace( $hm[0], 'href=' . $hm[1] . $go . $hm[1], $attrs );
-				return '<a' . $new_attr . '>' . $m[4] . '</a>';
+				$attrs   = substr_replace( $attrs, 'href=' . $hm[1][0] . $this->link_marker( $i ) . $hm[1][0], $hm[0][1], strlen( $hm[0][0] ) );
+				return '<a' . $this->allow_referrer( $attrs ) . '>' . $m[5] . '</a>';
 			},
 			$html
 		);
 	}
 
 	/**
-	 * The /go/ slug for a link: its section and label in plain words, after the page's prefix.
+	 * A tap only counts when the browser says it came from this site, and rel="noreferrer" (which
+	 * some editors add to links that open in a new tab) stops it saying so. Swaps it for
+	 * referrerpolicy="same-origin", which tells this site but still not the one the link goes to.
 	 *
-	 * @param string $section Nearest heading.
-	 * @param string $label   Link label.
-	 * @param string $prefix  Slug prefix for the page.
-	 * @return string '' when there are no usable words.
+	 * @param string $attrs The <a> tag's attributes.
+	 * @return string
 	 */
-	private function slug_base( $section, $label, $prefix ) {
-		$base = trim( substr( sanitize_title( remove_accents( $section . ' ' . $label ) ), 0, 60 ), '-' );
-		if ( '' !== $base && '' !== $prefix ) {
-			$base = trim( substr( $prefix . '-' . $base, 0, 90 ), '-' );
+	private function allow_referrer( $attrs ) {
+		$changed = false;
+		if ( preg_match( '#(?<![\w-])rel\s*=\s*(["\'])(.*?)\1#is', $attrs, $m, PREG_OFFSET_CAPTURE ) ) {
+			$rel  = preg_split( '/\s+/', strtolower( trim( $m[2][0] ) ) );
+			$keep = array_diff( $rel, array( 'noreferrer' ) );
+			if ( count( $keep ) !== count( $rel ) ) {
+				$keep[]  = 'noopener'; // noreferrer implied it.
+				$attrs   = substr_replace( $attrs, 'rel="' . esc_attr( implode( ' ', array_unique( $keep ) ) ) . '"', $m[0][1], strlen( $m[0][0] ) );
+				$changed = true;
+			}
 		}
-		return $base;
+		$without = preg_replace( '#\s*(?<![\w-])referrerpolicy\s*=\s*(["\']?)no-referrer\1(?=\s|/|$)#i', '', $attrs );
+		if ( null !== $without && $without !== $attrs ) {
+			$attrs   = $without;
+			$changed = true;
+		}
+		if ( $changed && ! preg_match( '#(?<![\w-])referrerpolicy\s*=#i', $attrs ) ) {
+			$attrs = ' referrerpolicy="same-origin"' . $attrs;
+		}
+		return $attrs;
 	}
 
 	/**
-	 * Stores the links found on the page. Old ones are kept so cached copies of the page still redirect.
+	 * Gives each link on a page its /go/ slug. A link that was counted before keeps the slug it had,
+	 * and no slug is shared with a different link on this page, another links page or the Extra
+	 * links, so cached copies of a page and past clicks stay with the right link.
 	 *
-	 * @param array $found      Slug => label, url.
-	 * @param bool  $is_preview Whether this is a preview.
-	 * @param int   $page_id    Page ID.
+	 * @param array $links   From mark_links().
+	 * @param int   $page_id Page ID.
+	 * @return string[] Slugs, in the same order as the links.
 	 */
-	private function remember_auto_links( $found, $is_preview, $page_id = 0 ) {
+	private function assign_slugs( $links, $page_id ) {
+		$saved  = get_option( self::AUTO_OPTION, array() );
+		$saved  = is_array( $saved ) ? $saved : array();
+		$manual = $this->parse_manual_links( $this->get_settings() );
+		$ids    = $this->page_ids();
+		$prefix = $this->slug_prefix( $page_id );
+		$urls   = array_flip( wp_list_pluck( $links, 'url' ) );
+		$taken  = array(); // Slug => url.
+		$slugs  = array();
+		// Links found before 2.1 have no page: the main page.
+		$owner = function ( $link ) use ( $ids ) {
+			return ! empty( $link['page'] ) ? (int) $link['page'] : ( $ids ? $ids[0] : 0 );
+		};
+		$free = function ( $slug, $url ) use ( &$taken, $manual ) {
+			return ( ! isset( $taken[ $slug ] ) || $taken[ $slug ] === $url ) && ( ! isset( $manual[ $slug ] ) || $manual[ $slug ]['url'] === $url );
+		};
+
+		// First, links that already have a slug: the same address and label on the same page.
+		foreach ( $links as $i => $link ) {
+			$best  = null;
+			$base  = $this->prefixed( $prefix, $link['base'] );
+			$hosts = '' !== $link['host_base'] ? '/^' . preg_quote( $this->prefixed( $prefix, $link['host_base'] ), '/' ) . '(-\d+)?$/' : '';
+			foreach ( $saved as $slug => $old ) {
+				$slug = (string) $slug; // PHP turns a key like "2026" into a number.
+				if ( $old['url'] !== $link['url'] || $owner( $old ) !== (int) $page_id || ! $free( $slug, $link['url'] ) ) {
+					continue;
+				}
+				if ( $old['label'] !== $link['label'] && ( '' === $hosts || ! preg_match( $hosts, $slug ) ) ) {
+					continue;
+				}
+				if ( sanitize_title( $slug ) !== $slug ) {
+					continue; // Cut in the middle of a letter before 2.3.1, so its address never worked.
+				}
+				// Several: the one seen last, then the plain one.
+				$rank = $old['seen'] . ( $slug === $base ? '1' : '0' );
+				if ( null === $best || strcmp( $rank, $best[1] ) > 0 ) {
+					$best = array( $slug, $rank );
+				}
+			}
+			if ( $best ) {
+				$slugs[ $i ]         = $best[0];
+				$taken[ $best[0] ] = $link['url'];
+			}
+		}
+
+		// Then the rest get the first free one: order-online, order-online-2 and so on.
+		foreach ( $links as $i => $link ) {
+			if ( isset( $slugs[ $i ] ) ) {
+				continue;
+			}
+			$base = $this->prefixed( $prefix, $link['base'] );
+			for ( $n = 1; ; $n++ ) {
+				$slug = 1 === $n ? $base : $base . '-' . $n;
+				if ( ! $free( $slug, $link['url'] ) ) {
+					continue;
+				}
+				if ( isset( $taken[ $slug ] ) || ! isset( $saved[ $slug ] ) ) {
+					break;
+				}
+				$old  = $saved[ $slug ];
+				$mine = $owner( $old ) === (int) $page_id;
+				if ( $old['url'] === $link['url'] && ( $mine || ! in_array( $owner( $old ), $ids, true ) ) ) {
+					break;
+				}
+				// This page's own slug, and its old address is gone from the page: the button was given a new one.
+				if ( $mine && ! isset( $urls[ $old['url'] ] ) ) {
+					break;
+				}
+			}
+			$slugs[ $i ]    = $slug;
+			$taken[ $slug ] = $link['url'];
+		}
+		ksort( $slugs );
+		return $slugs;
+	}
+
+	/**
+	 * A link's section and label in plain words, for its /go/ slug.
+	 *
+	 * @param string $section Nearest heading.
+	 * @param string $label   Link label.
+	 * @return string '' when there are no usable words.
+	 */
+	private function slug_base( $section, $label ) {
+		return $this->cut_slug( sanitize_title( remove_accents( $section . ' ' . $label ) ), 60 );
+	}
+
+	/**
+	 * A slug with the page's prefix in front.
+	 *
+	 * @param string $prefix Slug prefix for the page, or ''.
+	 * @param string $base   Slug.
+	 * @return string
+	 */
+	private function prefixed( $prefix, $base ) {
+		return '' !== $prefix ? $this->cut_slug( $prefix . '-' . $base, 90 ) : $base;
+	}
+
+	/**
+	 * Shortens a slug. WordPress writes non-Latin letters as %d0%b7, so a plain cut can land in
+	 * the middle of one and leave an address that doesn't work.
+	 *
+	 * @param string $slug Slug.
+	 * @param int    $max  Most characters.
+	 * @return string
+	 */
+	private function cut_slug( $slug, $max ) {
+		if ( strlen( $slug ) > $max ) {
+			$slug = preg_replace( '/%[0-9a-f]?$/', '', substr( $slug, 0, $max ) );
+			while ( preg_match( '/(?:%[0-9a-f]{2})+$/', $slug, $m ) && ! preg_match( '//u', rawurldecode( $m[0] ) ) ) {
+				$slug = substr( $slug, 0, -3 );
+			}
+		}
+		return trim( $slug, '-' );
+	}
+
+	/**
+	 * Stores the links found on a page. Old ones are kept so cached copies of the page still redirect.
+	 *
+	 * @param array $found   Slug => label, url.
+	 * @param int   $page_id Page ID.
+	 */
+	private function remember_auto_links( $found, $page_id ) {
 		if ( empty( $found ) ) {
 			return;
 		}
@@ -917,17 +1169,14 @@ class Link_In_Bio_Report {
 		$changed = false;
 		$today   = current_time( 'Y-m-d' );
 		foreach ( $found as $slug => $link ) {
-			$old = isset( $saved[ $slug ] ) ? $saved[ $slug ] : null;
-			// A preview can add links, but only the published page marks them as live today.
-			$seen     = $is_preview ? ( $old ? $old['seen'] : '' ) : $today;
-			$old_page = ( $old && isset( $old['page'] ) ) ? (int) $old['page'] : 0;
-			if ( ! $old || $old['url'] !== $link['url'] || $old['label'] !== $link['label'] || $old['seen'] !== $seen || (int) $page_id !== $old_page ) {
-				$saved[ $slug ] = array(
-					'label' => $link['label'],
-					'url'   => $link['url'],
-					'seen'  => $seen,
-					'page'  => (int) $page_id,
-				);
+			$new = array(
+				'label' => $link['label'],
+				'url'   => $link['url'],
+				'seen'  => $today,
+				'page'  => (int) $page_id,
+			);
+			if ( ! isset( $saved[ $slug ] ) || $saved[ $slug ] !== $new ) {
+				$saved[ $slug ] = $new;
 				$changed        = true;
 			}
 		}
@@ -980,8 +1229,8 @@ class Link_In_Bio_Report {
 		}
 
 		$found = array();
-		$this->process_html( $html, $found, $this->slug_prefix( $page_id ) );
-		$this->remember_auto_links( $found, false, $page_id );
+		$this->process_html( $html, $found, $page_id );
+		$this->remember_auto_links( $found, $page_id );
 	}
 
 	/**
@@ -1053,7 +1302,41 @@ class Link_In_Bio_Report {
 	 * @return bool
 	 */
 	private function is_go_url( $url ) {
-		return $this->same_host( $url ) && 0 === strpos( (string) wp_parse_url( $url, PHP_URL_PATH ), '/go/' );
+		if ( ! $this->same_host( $url ) ) {
+			return false;
+		}
+		foreach ( $this->go_paths() as $path ) {
+			if ( 0 === strpos( (string) wp_parse_url( $url, PHP_URL_PATH ), $path ) ) {
+				return true;
+			}
+		}
+		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $args );
+		return isset( $args['link_in_bio_report_go'] );
+	}
+
+	/**
+	 * Where /go/ links live on this site, including a site in a subfolder.
+	 *
+	 * @return string[] Paths.
+	 */
+	private function go_paths() {
+		$home = untrailingslashit( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) );
+		return array( $home . '/go/', $home . '/index.php/go/' );
+	}
+
+	/**
+	 * A link's tracked address: /go/{slug}/, or a query string when the site's permalinks are
+	 * set to Plain (and /index.php/go/{slug}/ when they start with index.php).
+	 *
+	 * @param string $slug Link slug.
+	 * @return string
+	 */
+	private function go_url( $slug ) {
+		$structure = (string) get_option( 'permalink_structure' );
+		if ( '' === $structure ) {
+			return add_query_arg( 'link_in_bio_report_go', $slug, home_url( '/' ) );
+		}
+		return home_url( ( 0 === strpos( $structure, '/index.php/' ) ? '/index.php/go/' : '/go/' ) . $slug . '/' );
 	}
 
 	/**
@@ -1157,13 +1440,112 @@ class Link_In_Bio_Report {
 	 * Schedule
 	 * ------------------------------------------------------------------- */
 
-	/** Cron callback: sends the report, then schedules the next one. */
+	/**
+	 * Cron callback: sends the report, then schedules the next one. A report that can't be sent
+	 * is tried again after 1, 4 and 12 hours; if it still fails, the next one covers its days too.
+	 */
 	public function run_scheduled_report() {
-		// Nothing to report until a links page is published.
-		if ( $this->published_page_ids() ) {
-			$this->send_report();
+		$window = $this->report_window( true );
+		$state  = $this->state();
+		$same   = $state['frequency'] === $window['frequency'];
+		if ( $same && $state['end'] >= $window['end_time'] ) {
+			$this->schedule_next(); // This period was already sent.
+			return;
 		}
-		$this->schedule_next();
+
+		$done = array(
+			'end'       => $window['end_time'],
+			'frequency' => $window['frequency'],
+			'tries'     => 0,
+			'error'     => '',
+			'failed_at' => 0,
+		);
+		// Nothing to report until a links page is published.
+		if ( ! $this->published_page_ids() || $this->send_report( false, $window ) ) {
+			$this->update_state( $done );
+			$this->schedule_next();
+			return;
+		}
+
+		$tries = $state['tries'] + 1;
+		$this->update_state(
+			array(
+				// Where the next report has to start from, if there was none before this one.
+				'end'       => $same && $state['end'] ? $state['end'] : $window['start_time'],
+				'frequency' => $window['frequency'],
+				'error'     => '' !== $this->mail_error ? $this->mail_error : __( 'No reason given.', 'link-in-bio-report' ),
+				'failed_at' => time(),
+			)
+		);
+		$hours = self::RETRY_HOURS;
+		if ( isset( $hours[ $tries - 1 ] ) ) {
+			wp_clear_scheduled_hook( self::CRON_HOOK );
+			wp_schedule_single_event( time() + $hours[ $tries - 1 ] * HOUR_IN_SECONDS, self::CRON_HOOK );
+			$this->update_state(
+				array(
+					'due'   => $state['due'],
+					'tries' => $tries,
+				)
+			);
+		} else {
+			$this->schedule_next();
+		}
+	}
+
+	/**
+	 * The schedule's state (see STATE_OPTION).
+	 *
+	 * @return array
+	 */
+	private function state() {
+		$state = get_option( self::STATE_OPTION, array() );
+		return array_merge(
+			array(
+				'due'       => 0,
+				'end'       => 0,
+				'frequency' => '',
+				'tries'     => 0,
+				'error'     => '',
+				'failed_at' => 0,
+			),
+			is_array( $state ) ? $state : array()
+		);
+	}
+
+	/**
+	 * Changes part of the schedule's state.
+	 *
+	 * @param array $changes New values.
+	 */
+	private function update_state( $changes ) {
+		update_option( self::STATE_OPTION, array_merge( $this->state(), $changes ), false );
+	}
+
+	/** On the Dashboard and the settings screen: the last scheduled report couldn't be sent. */
+	public function report_failed_notice() {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || ! in_array( $screen->id, array( 'dashboard', 'settings_page_link-in-bio-report' ), true ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$state = $this->state();
+		if ( '' === $state['error'] ) {
+			return;
+		}
+		$format = get_option( 'date_format' ) . ', ' . get_option( 'time_format' );
+		$next   = wp_next_scheduled( self::CRON_HOOK );
+		echo '<div class="notice notice-error"><p>';
+		/* translators: %s: date and time. */
+		echo esc_html( sprintf( __( 'Link in Bio Report couldn’t send its report on %s.', 'link-in-bio-report' ), wp_date( $format, $state['failed_at'] ) ) );
+		if ( $next ) {
+			/* translators: %s: date and time. */
+			echo ' ' . esc_html( sprintf( __( 'It will try again on %s, and that report will include the missed days.', 'link-in-bio-report' ), wp_date( $format, $next ) ) );
+		}
+		/* translators: %s: the error from WordPress's mailer. */
+		echo ' ' . esc_html( sprintf( __( 'WordPress said: %s', 'link-in-bio-report' ), $state['error'] ) );
+		if ( 'dashboard' === $screen->id ) {
+			echo ' <a href="' . esc_url( admin_url( 'options-general.php?page=link-in-bio-report' ) ) . '">' . esc_html__( 'Send a test report', 'link-in-bio-report' ) . '</a>';
+		}
+		echo '</p></div>';
 	}
 
 	/**
@@ -1184,8 +1566,15 @@ class Link_In_Bio_Report {
 
 	/** Replaces any scheduled report with one at the next send time from the settings. */
 	private function schedule_next() {
+		$next = $this->next_run();
 		wp_clear_scheduled_hook( self::CRON_HOOK );
-		wp_schedule_single_event( $this->next_run(), self::CRON_HOOK );
+		wp_schedule_single_event( $next, self::CRON_HOOK );
+		$this->update_state(
+			array(
+				'due'   => $next,
+				'tries' => 0,
+			)
+		);
 	}
 
 	/**
@@ -1213,20 +1602,51 @@ class Link_In_Bio_Report {
 	}
 
 	/**
-	 * The period a report covers: the last 7 days, or last calendar month.
+	 * The period a report covers: 7 days, or the last calendar month. A scheduled report goes by
+	 * the time it was due, not the time WP-Cron got to it, and starts where the last one ended if
+	 * one in between was missed.
 	 *
-	 * @return array start, end (site-time 'Y-m-d H:i:s'), label, monthly.
+	 * @param bool $scheduled Whether this is the scheduled report (not a test).
+	 * @return array start, end (site-time 'Y-m-d H:i:s', end not included), start_time, end_time
+	 *               (timestamps), label, monthly, frequency.
 	 */
-	private function report_window() {
-		$s   = $this->get_settings();
-		$now = new DateTimeImmutable( 'now', wp_timezone() );
-		if ( 'monthly' === $s['frequency'] ) {
+	private function report_window( $scheduled = false ) {
+		$monthly   = 'monthly' === $this->get_settings()['frequency'];
+		$frequency = $monthly ? 'monthly' : 'weekly';
+		$now       = new DateTimeImmutable( 'now', wp_timezone() );
+		$last      = null;
+		if ( $scheduled ) {
+			$state = $this->state();
+			if ( $state['end'] && $state['frequency'] === $frequency ) {
+				$last = $now->setTimestamp( $state['end'] );
+			}
+		}
+		if ( $monthly ) {
+			$month = _x( 'F Y', 'monthly report period', 'link-in-bio-report' );
 			$end   = $now->modify( 'first day of this month' )->setTime( 0, 0 );
 			$start = $end->modify( '-1 month' );
-			$label = wp_date( _x( 'F Y', 'monthly report period', 'link-in-bio-report' ), $start->getTimestamp() );
+			// Up to 3 months when earlier reports were missed.
+			if ( $last && $last < $start ) {
+				$start = max( $last->modify( 'first day of this month' )->setTime( 0, 0 ), $end->modify( '-3 months' ) );
+			}
+			$from  = wp_date( $month, $start->getTimestamp() );
+			$to    = wp_date( $month, $end->modify( '-1 day' )->getTimestamp() );
+			$label = $from === $to ? $to : $from . ' – ' . $to;
 		} else {
-			$end   = $now->modify( '+1 minute' ); // Include taps logged in the last moments.
-			$start = $now->modify( '-7 days' );
+			$end = $now->modify( '+1 minute' ); // A test includes taps logged in the last moments.
+			if ( $scheduled ) {
+				// Not stored yet for the first report after updating to 2.3.1: the latest send time.
+				$due = $state['due'] ? $now->setTimestamp( $state['due'] ) : $now->setTimestamp( $this->next_run() )->modify( '-1 week' );
+				$end = min( $due, $now );
+				while ( $end->modify( '+1 week' ) <= $now ) {
+					$end = $end->modify( '+1 week' );
+				}
+			}
+			$start = $scheduled ? $end->modify( '-7 days' ) : $now->modify( '-7 days' );
+			// Up to 5 weeks when earlier reports were missed.
+			if ( $last && $last < $start ) {
+				$start = max( $last, $end->modify( '-35 days' ) );
+			}
 			$label = sprintf(
 				/* translators: 1: first day, 2: last day of the report period. */
 				_x( '%1$s – %2$s', 'weekly report period', 'link-in-bio-report' ),
@@ -1235,10 +1655,13 @@ class Link_In_Bio_Report {
 			);
 		}
 		return array(
-			'start'   => $start->format( 'Y-m-d H:i:s' ),
-			'end'     => $end->format( 'Y-m-d H:i:s' ),
-			'label'   => $label,
-			'monthly' => 'monthly' === $s['frequency'],
+			'start'      => $start->format( 'Y-m-d H:i:s' ),
+			'end'        => $end->format( 'Y-m-d H:i:s' ),
+			'start_time' => $start->getTimestamp(),
+			'end_time'   => $end->getTimestamp(),
+			'label'      => $label,
+			'monthly'    => $monthly,
+			'frequency'  => $frequency,
 		);
 	}
 
@@ -1246,13 +1669,13 @@ class Link_In_Bio_Report {
 	 * The report
 	 * ------------------------------------------------------------------- */
 
-	/** Deletes rows older than RETENTION_DAYS. Runs with each report. */
-	private function purge_old_rows() {
+	/** Daily cron callback: deletes rows older than RETENTION_DAYS. */
+	public function purge_old_rows() {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- The plugin's own table.
 		$wpdb->query(
 			$wpdb->prepare(
-				'DELETE FROM %i WHERE created_at < %s',
+				"DELETE FROM %i WHERE event_type IN ( 'click', 'view' ) AND created_at < %s", // Both types, so it can use the type_time index.
 				$this->table,
 				wp_date( 'Y-m-d H:i:s', time() - self::RETENTION_DAYS * DAY_IN_SECONDS )
 			)
@@ -1297,7 +1720,7 @@ class Link_In_Bio_Report {
 		);
 
 		// Which page each link belongs to. Links found before 2.1 have no page: the main page.
-		$ids       = $this->page_ids();
+		$ids       = array_values( array_filter( $this->page_ids(), 'get_post' ) ); // Not pages deleted since.
 		$main      = $ids ? $ids[0] : 0;
 		$auto      = get_option( self::AUTO_OPTION, array() );
 		$auto      = is_array( $auto ) ? $auto : array();
@@ -1313,7 +1736,10 @@ class Link_In_Bio_Report {
 				return 'other';
 			}
 			$p = isset( $auto[ $slug ]['page'] ) ? (int) $auto[ $slug ]['page'] : 0;
-			return in_array( $p, $ids, true ) ? $p : $main;
+			if ( ! $p ) {
+				return $main;
+			}
+			return in_array( $p, $ids, true ) ? $p : 'other'; // Its page is no longer a links page.
 		};
 
 		// One section per links page, in settings order, then "Other links" if any were clicked.
@@ -1329,18 +1755,16 @@ class Link_In_Bio_Report {
 			$sections[ $id ] = array_merge(
 				$empty,
 				array(
-					'title'     => $id ? wp_specialchars_decode( get_the_title( $id ), ENT_QUOTES ) : __( 'Links page', 'link-in-bio-report' ),
-					'url'       => $id ? get_permalink( $id ) : home_url( '/' . $this->view_slug( 0 ) . '/' ),
-					'view_slug' => $this->view_slug( $id ),
+					'title' => $id ? $this->page_title( $id ) : __( 'Links page', 'link-in-bio-report' ),
+					'url'   => $id ? get_permalink( $id ) : home_url( '/' . $this->view_slug( 0 ) . '/' ),
 				)
 			);
 		}
 		$sections['other'] = array_merge(
 			$empty,
 			array(
-				'title'     => __( 'Other links', 'link-in-bio-report' ),
-				'url'       => '',
-				'view_slug' => '',
+				'title' => __( 'Other links', 'link-in-bio-report' ),
+				'url'   => '',
 			)
 		);
 
@@ -1364,18 +1788,26 @@ class Link_In_Bio_Report {
 			}
 			++$sections[ $p ]['sources'][ $src ]['clicks'];
 		}
-		$by_view_slug = array();
-		foreach ( $sections as $key => $sec ) {
-			if ( '' !== $sec['view_slug'] ) {
-				$by_view_slug[ $sec['view_slug'] ] = $key;
+		// Visits are logged as "page:12"; rows from before 2.3.1 have the page's path. A draft can have
+		// the same path as a live page, so published pages come first.
+		$published = $this->published_page_ids();
+		$by_view   = array();
+		foreach ( array_merge( array_intersect( $ids, $published ), array_diff( $ids, $published ) ) as $id ) {
+			$by_view[ $this->view_key( $id ) ] = $id;
+			$path = trim( (string) get_page_uri( $id ), '/' );
+			if ( '' !== $path && ! isset( $by_view[ $path ] ) ) {
+				$by_view[ $path ] = $id;
 			}
+		}
+		if ( ! $ids ) {
+			$by_view[ $this->view_key( 0 ) ] = 0;
 		}
 		$all_visitors = array();
 		foreach ( $view_rows as $r ) {
-			if ( ! isset( $by_view_slug[ $r['slug'] ] ) ) {
+			if ( ! isset( $by_view[ $r['slug'] ] ) ) {
 				continue; // A page that's no longer in the list.
 			}
-			$key = $by_view_slug[ $r['slug'] ];
+			$key = $by_view[ $r['slug'] ];
 			++$sections[ $key ]['views'];
 			$sections[ $key ]['visitors'][ $r['visitor'] ] = true;
 			$all_visitors[ $r['visitor'] ]                 = true;
@@ -1393,6 +1825,10 @@ class Link_In_Bio_Report {
 		$out = array();
 		foreach ( $sections as $key => $sec ) {
 			if ( 'other' === $key && empty( $sec['counts'] ) ) {
+				continue;
+			}
+			// An unpublished page only gets a section if it was visited or tapped (or nothing is published yet).
+			if ( $published && 'other' !== $key && ! in_array( $key, $published, true ) && ! $sec['views'] && ! array_sum( $sec['counts'] ) ) {
 				continue;
 			}
 			$rows = array();
@@ -1463,7 +1899,7 @@ class Link_In_Bio_Report {
 				'is_page'  => 'other' !== $key,
 				'views'    => $sec['views'],
 				'visitors' => count( $sec['visitors'] ),
-				'clickers' => count( $sec['clickers'] ),
+				'tapped'   => count( array_intersect_key( $sec['visitors'], $sec['clickers'] ) ),
 				'clicks'   => array_sum( $sec['counts'] ),
 				'rows'     => $rows,
 				'idle'     => $idle,
@@ -1484,19 +1920,18 @@ class Link_In_Bio_Report {
 	/**
 	 * Builds and sends the report email. Also used by the "send test" button.
 	 *
-	 * @param bool $is_test When true, the subject starts with [TEST].
+	 * @param bool       $is_test When true, the subject starts with [TEST].
+	 * @param array|null $window  From report_window(). Leave out for the period ending now.
 	 * @return bool wp_mail result.
 	 */
-	public function send_report( $is_test = false ) {
-		$this->purge_old_rows();
-
+	public function send_report( $is_test = false, $window = null ) {
 		$settings   = $this->get_settings();
 		$recipients = array_filter( array_map( 'trim', explode( ',', $this->recipient( $settings ) ) ) );
 		if ( empty( $recipients ) ) {
 			return false;
 		}
 
-		$window = $this->report_window();
+		$window = $window ? $window : $this->report_window();
 		$data   = $this->report_data( $window['start'], $window['end'] );
 		$out    = $data['sections'];
 		$totals = $data['totals'];
@@ -1585,9 +2020,9 @@ class Link_In_Bio_Report {
 
 			<?php
 			foreach ( array_values( $sections ) as $i => $sec ) :
-				// Share of visitors who tapped at least one link. Capped at 100% in case a
-				// visitor's beacon was blocked but their click still came through.
-				$ctr = $sec['visitors'] > 0 ? min( 100, round( ( $sec['clickers'] / $sec['visitors'] ) * 100 ) ) : 0;
+				// Share of visitors who tapped at least one link. Someone whose visit wasn't
+				// counted (a blocked beacon) isn't in it, though their taps are in the clicks.
+				$ctr = $sec['visitors'] > 0 ? round( ( $sec['tapped'] / $sec['visitors'] ) * 100 ) : 0;
 				// With several pages (or an "Other links" section), each gets a colored block:
 				// a solid header band and a light tint of the same color behind its numbers.
 				$block = $multi || ! $sec['is_page'];
@@ -1911,7 +2346,8 @@ class Link_In_Bio_Report {
 				'post_type'    => 'page',
 				'post_status'  => 'draft',
 				'post_title'   => __( 'Links', 'link-in-bio-report' ),
-				'post_name'    => 'links',
+				// WordPress lets a draft share a live page's address until it's published.
+				'post_name'    => get_page_by_path( 'links', OBJECT, 'page' ) ? '' : 'links',
 				'post_content' => $this->pattern_content( wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ),
 			),
 			true
@@ -1956,7 +2392,7 @@ class Link_In_Bio_Report {
 			'auto_track'         => empty( $_POST['link_in_bio_report_auto_track'] ) ? 0 : 1,
 			'hide_cookie_banner' => empty( $_POST['link_in_bio_report_hide_cookie_banner'] ) ? 0 : 1,
 			'own_page'           => empty( $_POST['link_in_bio_report_own_page'] ) ? 0 : 1,
-			'links_raw'          => isset( $_POST['link_in_bio_report_links_raw'] ) ? sanitize_textarea_field( wp_unslash( $_POST['link_in_bio_report_links_raw'] ) ) : '',
+			'links_raw'          => isset( $_POST['link_in_bio_report_links_raw'] ) ? $this->clean_links_raw( wp_unslash( $_POST['link_in_bio_report_links_raw'] ) ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitized line by line.
 		);
 		update_option( self::OPTION, $settings );
 		foreach ( $ids as $id ) {
@@ -1970,6 +2406,9 @@ class Link_In_Bio_Report {
 
 		if ( 'test' === $action ) {
 			$sent         = $this->send_report( true );
+			if ( $sent ) {
+				$this->update_state( array( 'error' => '' ) ); // Email works again, so drop the warning.
+			}
 			$this->notice = $sent
 				? array(
 					'type' => 'success',
@@ -2241,8 +2680,11 @@ class Link_In_Bio_Report {
 							echo '<table class="widefat striped lbr-tracked"><thead><tr><th>' . esc_html__( 'Link', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Page', 'link-in-bio-report' ) . '</th><th>' . esc_html__( 'Counted as', 'link-in-bio-report' ) . '</th></tr></thead><tbody>';
 							foreach ( $auto as $slug => $link ) {
 								$p = isset( $stored[ $slug ]['page'] ) ? (int) $stored[ $slug ]['page'] : 0;
-								$p = in_array( $p, $pages, true ) ? $p : ( $pages ? $pages[0] : 0 );
-								echo '<tr><td>' . esc_html( $link['label'] ) . '<small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? get_the_title( $p ) : '' ) . '</td><td><code>' . esc_html( '/go/' . $slug . '/' ) . '</code></td></tr>';
+								if ( $p && ! in_array( $p, $pages, true ) ) {
+									continue; // Its page is no longer a links page.
+								}
+								$p = $p ? $p : ( $pages ? $pages[0] : 0 );
+								echo '<tr><td>' . esc_html( $link['label'] ) . '<small>' . esc_html( $link['url'] ) . '</small></td><td>' . esc_html( $p ? $this->page_title( $p ) : '' ) . '</td><td><code>' . esc_html( wp_make_link_relative( $this->go_url( $slug ) ) ) . '</code></td></tr>';
 							}
 							echo '</tbody></table>';
 							echo '<p class="description">' . esc_html__( 'Nothing to copy here: the plugin points each button at its “Counted as” address when the page is shown. Keep the real addresses on the page.', 'link-in-bio-report' ) . '</p>';
@@ -2354,7 +2796,7 @@ class Link_In_Bio_Report {
 				$problems[] = sprintf(
 					/* translators: 1: page title, 2: link to edit the page. */
 					__( '%1$s isn’t published yet, so nothing on it is counted. %2$s', 'link-in-bio-report' ),
-					'<strong>' . esc_html( get_the_title( $id ) ) . '</strong>',
+					'<strong>' . esc_html( $this->page_title( $id ) ) . '</strong>',
 					$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit and publish it', 'link-in-bio-report' ) . '</a>' : ''
 				);
 			}
@@ -2364,7 +2806,7 @@ class Link_In_Bio_Report {
 					/* translators: 1: number of links, 2: page title, 3: link to edit the page. */
 					_n( '%1$d button or icon on %2$s still links to “#”. Give it a real address. %3$s', '%1$d buttons or icons on %2$s still link to “#”. Give them real addresses. %3$s', $placeholders, 'link-in-bio-report' ),
 					(int) $placeholders,
-					'<strong>' . esc_html( get_the_title( $id ) ) . '</strong>',
+					'<strong>' . esc_html( $this->page_title( $id ) ) . '</strong>',
 					$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html__( 'Edit the page', 'link-in-bio-report' ) . '</a>' : ''
 				);
 			}
@@ -2402,7 +2844,7 @@ class Link_In_Bio_Report {
 								esc_html_e( 'Put this address in your bio:', 'link-in-bio-report' );
 							} else {
 								/* translators: %s: page title. */
-								echo esc_html( sprintf( __( 'Bio address for %s:', 'link-in-bio-report' ), get_the_title( $id ) ) );
+								echo esc_html( sprintf( __( 'Bio address for %s:', 'link-in-bio-report' ), $this->page_title( $id ) ) );
 							}
 							?>
 						</label>
@@ -2552,8 +2994,8 @@ class Link_In_Bio_Report {
 		$auto   = get_option( self::AUTO_OPTION, array() );
 		$cutoff = wp_date( 'Y-m-d', time() - self::AUTO_FORGET_DAYS * DAY_IN_SECONDS );
 		foreach ( is_array( $auto ) ? $auto : array() as $slug => $link ) {
-			// Links only seen in a preview (seen = '') count as current until the page goes live.
-			if ( $current_only && '' !== $link['seen'] && $link['seen'] < $cutoff ) {
+			// Before 2.3.1, links only seen in a preview were saved too, with seen = ''.
+			if ( $current_only && $link['seen'] < $cutoff ) {
 				continue;
 			}
 			$out[ $slug ] = array(
@@ -2561,7 +3003,28 @@ class Link_In_Bio_Report {
 				'url'   => $link['url'],
 			);
 		}
-		return array_merge( $out, $this->parse_manual_links( $s ) );
+		// Not array_merge(), which renumbers slugs like "2026".
+		return array_replace( $out, $this->parse_manual_links( $s ) );
+	}
+
+	/**
+	 * Sanitizes the "Label | slug | url" textarea. The address gets its own cleaning, because
+	 * sanitize_textarea_field() drops codes like %20 from it.
+	 *
+	 * @param mixed $raw Submitted text.
+	 * @return string
+	 */
+	private function clean_links_raw( $raw ) {
+		$lines = array();
+		foreach ( preg_split( '/\r\n|\r|\n/', is_string( $raw ) ? $raw : '' ) as $line ) {
+			$parts = explode( '|', $line, 3 );
+			$url   = isset( $parts[2] ) ? esc_url_raw( trim( $parts[2] ) ) : '';
+			// A line that isn't complete yet is kept as typed, so it can be fixed.
+			$lines[] = '' !== $url
+				? sanitize_text_field( $parts[0] ) . ' | ' . sanitize_text_field( $parts[1] ) . ' | ' . $url
+				: sanitize_text_field( $line );
+		}
+		return trim( implode( "\n", $lines ) );
 	}
 
 	/**
@@ -2577,8 +3040,8 @@ class Link_In_Bio_Report {
 			if ( '' === $line ) {
 				continue;
 			}
-			$parts = array_map( 'trim', explode( '|', $line ) );
-			if ( count( $parts ) < 3 ) {
+			$parts = array_map( 'trim', explode( '|', $line, 3 ) ); // An address can have a | of its own.
+			if ( count( $parts ) < 3 || '' === esc_url_raw( $parts[2] ) ) {
 				continue;
 			}
 			$slug = sanitize_title( $parts[1] );
